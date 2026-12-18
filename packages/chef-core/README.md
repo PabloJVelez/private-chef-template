@@ -36,3 +36,31 @@ module, and behaving the same on Postgres. Recheck when CF-Medusa's SQL translat
 Not changed because the pilot never calls them, so they still need porting: `chef-event/service.ts`
 `readCalendarEvents_` (also `set local statement_timeout`, plus `interval` arithmetic) and every acceptance,
 schedule-edit and reservation write (raw SQL with `for update`, Postgres exclusion constraints).
+
+## Submission keys (one request per storefront submission)
+
+The request form gets a key per page load (`apps/storefront/app/routes/request._index.tsx` loader, kept in state
+across revalidation, posted as the hidden `submissionKey`). `POST /store/chef-events` takes it as
+`submission_key`; every copy of one submission (a double click, a resent form, a retry after a lost response)
+carries the same key, so:
+
+- the first copy creates the request (201); every other copy gets that request back (200), creates nothing and
+  emits no events (`create-chef-event-workflow` runs its two `emitEventStep`s only for a new request);
+- a different submission under a used key is a 409, and the storefront asks to reload the page;
+- both answers are a receipt (`chefEvent` with what was booked, without the customer's contact details).
+
+The owning module does it (`modules/chef-event/service.ts` `createChefEventSubmission`, `submission.ts`): a nullable
+`chef_event.submission_key` column with a unique index (`submission_key IS NOT NULL AND deleted_at IS NULL`), so
+concurrent copies are settled by the database, and the copy whose insert loses returns the winner's request. A
+store is per chef, so keys are per chef. Requests without a key behave as before.
+
+**Migration.** `Migration20261218152748` is the statements `medusa plugin:db:generate` writes for this model
+change, checked on Postgres (`up`, `down`, `up`) and on CF-Medusa's SQLite (`cf-medusa/apps/chef-api`, per-store
+migrations). `plugin:db:generate` itself stops on this package (chef-event's models export `ChefEvent` twice, by
+name and as default), so it was run for chef-event alone with the same Medusa code. Run against a database at the
+previous migration, the generator also proposes dropping `chef_event_schedule_edit`, the `chef_event_no_overlap`
+exclusion index and other constraints the hand-written migrations create outside the models: never keep those
+statements from a generated migration here.
+
+**Known gap.** If the store dies after the request is written and before its events are staged, the events are
+lost, and a retry (a copy) does not send them either. Notification recovery is separate work.

@@ -16,6 +16,18 @@ import {
   MedusaService,
 } from '@medusajs/framework/utils';
 import ChefEventModel from './models/chef-event';
+import { submissionMatches, type SubmissionCandidate } from './submission';
+
+/** A stored request answering a copy of its submission, or a conflict when the key was used for another one. */
+export function replayOrConflict(existing: any, candidate: SubmissionCandidate) {
+  if (!submissionMatches(existing, candidate)) {
+    throw new MedusaError(
+      MedusaError.Types.CONFLICT,
+      'This submission key was already used for a different request. Reload the form and submit again.',
+    );
+  }
+  return existing;
+}
 import type { ChefEventAdditionalCharge } from './models/chef-event';
 
 type MutableAdditionalChargeInput = {
@@ -37,6 +49,31 @@ class ChefEventModuleService extends MedusaService({
   AcceptanceAttempt,
   ChefEvent: ChefEventModel,
 }) {
+  /** The request created by a storefront submission, if any (see submission.ts). */
+  async retrieveSubmission(submissionKey: string) {
+    const [existing] = await this.listChefEvents({ submission_key: submissionKey }, { take: 1 });
+    return existing ?? null;
+  }
+
+  /**
+   * Creates the request for one storefront submission (`data.submission_key`), or, when a copy of the submission
+   * created it first, returns that one. The unique index on submission_key settles concurrent copies: the one
+   * whose insert loses finds the winner's request. A different submission under the same key is a conflict.
+   */
+  async createChefEventSubmission(
+    data: Record<string, any> & { submission_key: string },
+    candidate: SubmissionCandidate,
+  ): Promise<{ chefEvent: any; replayed: boolean }> {
+    try {
+      const created = await this.createChefEvents(data as any);
+      return { chefEvent: Array.isArray(created) ? created[0] : created, replayed: false };
+    } catch (err) {
+      const existing = await this.retrieveSubmission(data.submission_key);
+      if (!existing) throw err;
+      return { chefEvent: replayOrConflict(existing, candidate), replayed: true };
+    }
+  }
+
   @InjectManager()
   async readScheduleEditEvent(id: string, @MedusaContext() context: Context<EntityManager> = {}) {
     return scheduleSnapshot(context.transactionManager ?? context.manager!, id);

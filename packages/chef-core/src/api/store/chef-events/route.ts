@@ -5,6 +5,8 @@ import { EXPERIENCE_TYPE_MODULE } from "../../../modules/experience-type"
 import { MENU_MODULE } from "../../../modules/menu"
 import type ExperienceTypeModuleService from "../../../modules/experience-type/service"
 import { fallbackPricePerPersonFromStrings } from "../../../lib/chef-event-legacy-pricing"
+import { chefEventReceipt, SUBMISSION_KEY } from "../../../modules/chef-event/submission"
+import { MedusaError } from "@medusajs/framework/utils"
 
 const attributionTouchSchema = z.object({
   utm_source: z.string().optional(),
@@ -41,6 +43,8 @@ const createStoreChefEventSchema = z.object({
   notes: z.string().optional(),
   specialRequirements: z.string().optional(),
   attribution: attributionSchema.optional(),
+  /** One request per key: copies of a submission (double click, retry) return the first one's request */
+  submission_key: z.string().regex(SUBMISSION_KEY, "Invalid submission key").optional(),
 })
 
 export async function POST(
@@ -126,13 +130,21 @@ export async function POST(
       }
     })
 
-    res.status(201).json({
-      chefEvent: result.chefEvent,
+    // the same answer for every copy of a submission: 201 when this copy created the request, 200 when an
+    // earlier copy did
+    res.status(result.replayed ? 200 : 201).json({
+      chefEvent: chefEventReceipt(result.chefEvent),
       message: "Event request submitted successfully. You will receive a response within 24-48 hours."
     })
 
   } catch (error) {
     logger.error(`Error creating store chef event request: ${error instanceof Error ? error.message : String(error)}`)
+
+    // a step's error reaches here as the workflow engine rethrows it (possibly serialized): matched by its type
+    if ((error as { type?: string } | null)?.type === MedusaError.Types.CONFLICT) {
+      res.status(409).json({ type: MedusaError.Types.CONFLICT, message: (error as Error).message })
+      return
+    }
 
     if (error instanceof z.ZodError) {
       res.status(400).json({

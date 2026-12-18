@@ -89,8 +89,19 @@ export const ChefEvent = model.define("chef_event", {
   tipAmount: model.number().nullable(),
   /** How gratuity was provided, e.g. cash / Venmo / other */
   tipMethod: model.text().nullable(),
-  
-}).cascades({
+
+  /**
+   * The storefront's key for one request submission (a double click, a retry after a lost response or a resent
+   * form carry the same key): one request per key. Null for requests created without one (Admin, older clients).
+   */
+  submission_key: model.text().nullable(),
+}).indexes([
+  {
+    on: ["submission_key"],
+    unique: true,
+    where: "submission_key IS NOT NULL",
+  },
+]).cascades({
   delete: [] // Add any cascading deletes if needed
 })
 
@@ -142,4 +153,5 @@ export type ChefEventType = {
   additionalCharges?: ChefEventAdditionalCharge[] | null
   tipAmount?: number | null
   tipMethod?: string | null
+  submission_key?: string | null
 }
