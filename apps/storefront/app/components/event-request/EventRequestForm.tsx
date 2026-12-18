@@ -29,6 +29,8 @@ export interface EventRequestFormProps {
   menus: StoreMenuDTO[];
   experienceTypes?: StoreExperienceTypeDTO[];
   initialValues?: Partial<EventRequestFormData>;
+  /** This form's submission key (the request route's loader): the same for every copy of one submission */
+  submissionKey?: string;
 }
 
 // Type for action response
@@ -94,7 +96,7 @@ function mergeExperienceDefaults(
   };
 }
 
-export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceTypes = [], initialValues = {} }) => {
+export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceTypes = [], initialValues = {}, submissionKey }) => {
   const [currentStep, setCurrentStep] = useState(1);
   const [attributionValue, setAttributionValue] = useState('');
   const attributionInputRef = useRef<HTMLInputElement>(null);
@@ -505,6 +507,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
           <input type="hidden" name="specialRequirements" value={form.watch('specialRequirements') || ''} />
           <input type="hidden" name="notes" value={form.watch('notes') || ''} />
           <input ref={attributionInputRef} type="hidden" name="attribution" value={attributionValue} readOnly />
+          {submissionKey && <input type="hidden" name="submissionKey" value={submissionKey} readOnly />}
 
           <div className="bg-white rounded-lg shadow-md p-8">{renderStepContent()}</div>
 

@@ -48,6 +48,11 @@ export const eventRequestSchema = z.object({
 
   // Hidden fields
   currentStep: z.coerce.number().optional(),
+  /** One key per form, from the page's loader: every copy of this submission carries it (see the request route) */
+  submissionKey: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{16,128}$/)
+    .optional(),
 });
 
 export type EventRequestFormData = z.infer<typeof eventRequestSchema>;

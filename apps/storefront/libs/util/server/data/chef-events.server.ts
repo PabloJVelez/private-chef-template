@@ -56,6 +56,13 @@ export interface StoreCreateChefEventDTO {
   notes?: string;
   specialRequirements?: string;
   attribution?: MarketingAttributionPayload;
+  /** One request per key: the API answers a copy of a submission with the request the first copy created */
+  submission_key?: string;
+}
+
+/** The submission key was already used for a different request (the API's 409). */
+export class ChefEventSubmissionConflictError extends Error {
+  override name = 'ChefEventSubmissionConflictError';
 }
 
 export interface StoreChefEventResponse {
@@ -110,6 +117,8 @@ export const createChefEventRequest = async (
         throw error;
       }
 
+      if (response.status === 409) throw new ChefEventSubmissionConflictError(responseData.message || 'Submission conflict');
+
       // Handle other errors
       throw new Error(responseData.message || `HTTP ${response.status}: ${response.statusText}`);
     }
@@ -121,6 +130,7 @@ export const createChefEventRequest = async (
       throw error;
     }
     if (isMedusaTransportError(error)) throw error;
+    if (error instanceof Error && error.name === 'ChefEventSubmissionConflictError') throw error;
 
     // Wrap other errors
     throw new Error(

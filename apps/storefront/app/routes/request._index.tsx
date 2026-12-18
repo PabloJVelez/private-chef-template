@@ -2,8 +2,9 @@ import { Container } from '@app/components/common/container/Container';
 import { getMergedPageMeta } from '@libs/util/page';
 import type { LoaderFunctionArgs, MetaFunction, ActionFunctionArgs } from 'react-router';
 import { useLoaderData, useSearchParams, redirect } from 'react-router';
+import { useState } from 'react';
 import { fetchMenus } from '@libs/util/server/data/menus.server';
-import { createChefEventRequest } from '@libs/util/server/data/chef-events.server';
+import { ChefEventSubmissionConflictError, createChefEventRequest } from '@libs/util/server/data/chef-events.server';
 import { isMedusaTransportError } from '@libs/util/server/medusa-transport.server';
 import { fetchExperienceTypes } from '@libs/util/server/data/experience-types.server';
 import { getValidatedFormData } from 'remix-hook-form';
@@ -57,6 +58,9 @@ export const loader = async (args: LoaderFunctionArgs) => {
     return {
       menus: menusData.menus || [],
       experienceTypes: experienceTypesData.experience_types || [],
+      // one key per form: a double click, a resent form or a retry after an error repeat it, so the store creates
+      // one request for them (the page keeps the first key it was given across revalidations)
+      submissionKey: crypto.randomUUID(),
       success: true,
     };
   } catch (error) {
@@ -68,6 +72,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
     return {
       menus: [],
       experienceTypes: [],
+      submissionKey: crypto.randomUUID(),
       success: false,
     };
   }
@@ -103,6 +108,7 @@ export const action = async (actionArgs: ActionFunctionArgs) => {
       notes: data.notes,
       specialRequirements: data.specialRequirements,
       attribution: parseAttribution(typeof attributionValue === 'string' ? attributionValue : undefined),
+      submission_key: data.submissionKey,
     });
 
     const successUrl = `/request/success?eventId=${response.chefEvent.id}`;
@@ -110,6 +116,14 @@ export const action = async (actionArgs: ActionFunctionArgs) => {
   } catch (error) {
     if (isMedusaTransportError(error)) {
       throw new Response(error.message, { status: 503, statusText: 'Store unavailable' });
+    }
+    if (error instanceof ChefEventSubmissionConflictError) {
+      return {
+        errors: {
+          root: { message: 'This form was already used to send a different request. Reload the page to start a new one.' },
+        },
+        status: 409,
+      };
     }
     console.error('Failed to create chef event request:', error);
 
@@ -148,7 +162,9 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => {
 };
 
 export default function RequestPage() {
-  const { menus, experienceTypes } = useLoaderData<typeof loader>();
+  const { menus, experienceTypes, submissionKey: loadedKey } = useLoaderData<typeof loader>();
+  // the first key this page got: revalidation after an action (e.g. an error) must not change it
+  const [submissionKey] = useState(loadedKey);
   const [searchParams] = useSearchParams();
 
   const initialValues = {
@@ -166,7 +182,7 @@ export default function RequestPage() {
         </p>
       </div>
 
-      <EventRequestForm menus={menus} experienceTypes={experienceTypes} initialValues={initialValues} />
+      <EventRequestForm menus={menus} experienceTypes={experienceTypes} initialValues={initialValues} submissionKey={submissionKey} />
     </Container>
   );
 }
