@@ -1,4 +1,4 @@
-import { baseMedusaConfig } from '../client.server';
+import { isMedusaTransportError, medusaFetch } from '../medusa-transport.server';
 import type { MarketingAttributionPayload } from '@libs/util/attribution';
 
 export interface StoreChefEventDTO {
@@ -87,16 +87,14 @@ export const calculateEventPrice = (eventType: string, partySize: number): numbe
 };
 
 // Create a chef event request
-export const createChefEventRequest = async (data: StoreCreateChefEventDTO): Promise<StoreChefEventResponse> => {
+export const createChefEventRequest = async (
+  context: unknown,
+  data: StoreCreateChefEventDTO,
+): Promise<StoreChefEventResponse> => {
   try {
-    const requestUrl = `${baseMedusaConfig.baseUrl}/store/chef-events`;
-
-    const response = await fetch(requestUrl, {
+    const response = await medusaFetch(context, `/store/chef-events`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-publishable-api-key': baseMedusaConfig.publishableKey || '',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
 
@@ -118,10 +116,11 @@ export const createChefEventRequest = async (data: StoreCreateChefEventDTO): Pro
 
     return responseData;
   } catch (error) {
-    // Re-throw ChefEventError as-is
+    // Re-throw ChefEventError and storefront configuration errors as-is
     if (error && typeof error === 'object' && 'errors' in error) {
       throw error;
     }
+    if (isMedusaTransportError(error)) throw error;
 
     // Wrap other errors
     throw new Error(

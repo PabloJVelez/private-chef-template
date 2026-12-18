@@ -15,7 +15,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
       throw redirect('/menus');
     }
 
-    const { menu } = await fetchMenuById(menuId);
+    const { menu } = await fetchMenuById(args.context, menuId);
 
     if (!menu) {
       throw redirect('/404');

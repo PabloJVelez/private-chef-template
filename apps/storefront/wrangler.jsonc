@@ -1,0 +1,29 @@
+{
+  // Two-chef LOCAL pilot: the chef storefront as one Worker per chef, from one build (node workers/build.mjs).
+  // Each environment binds CHEF_API to that chef's own API Worker (cf-medusa apps/chef-api). Nothing here is
+  // approved for `wrangler deploy`; names are local placeholders. MEDUSA_PUBLISHABLE_KEY is a secret
+  // (.dev.vars / `wrangler secret put`), never committed.
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "chef-pilot-storefront-local",
+  "main": "build-workers/worker.mjs",
+  "no_bundle": true,
+  "find_additional_modules": false,
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "assets": { "directory": "build-workers/client" },
+  "env": {
+    "chef-a": {
+      "name": "chef-pilot-storefront-chef-a-local",
+      "workers_dev": false,
+      "services": [{ "binding": "CHEF_API", "service": "chef-pilot-api-chef-a-local" }],
+      "vars": { "NODE_ENV": "production", "CHEF_DISPLAY_NAME": "Chef Alder (pilot A)" }
+    },
+    "chef-b": {
+      "name": "chef-pilot-storefront-chef-b-local",
+      "workers_dev": false,
+      "services": [{ "binding": "CHEF_API", "service": "chef-pilot-api-chef-b-local" }],
+      "vars": { "NODE_ENV": "production", "CHEF_DISPLAY_NAME": "Chef Birch (pilot B)" }
+    }
+  }
+}

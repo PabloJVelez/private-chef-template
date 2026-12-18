@@ -24,7 +24,7 @@ export const LogoStoreName: FC<{ primary?: boolean; className?: string }> = ({ p
       className={clsx('logo-header flex flex-nowrap items-center justify-center gap-x-2 gap-y-2 sm:gap-x-4', className)}
     >
       <LogoHeader primary={primary} className="xs:text-2xl whitespace-nowrap text-lg font-bold font-aboreto">
-        {getChefConfig().demo ? getChefConfig().displayName : store.name}
+        {store.branded ? store.name : getChefConfig().demo ? getChefConfig().displayName : store.name}
       </LogoHeader>
     </Link>
   );

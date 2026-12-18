@@ -1,4 +1,4 @@
-import { baseMedusaConfig } from '../client.server';
+import { medusaFetch } from '../medusa-transport.server';
 
 export interface StoreIngredientDTO {
   id: string;
@@ -52,26 +52,27 @@ export interface StoreMenuResponse {
 }
 
 // Fetch all available menus with optional search and pagination
-export const fetchMenus = async ({
-  limit = 20,
-  offset = 0,
-  q,
-}: {
-  limit?: number;
-  offset?: number;
-  q?: string;
-} = {}): Promise<StoreMenusResponse> => {
+/** `context`: the loader's context (the request's Medusa transport on Workers). */
+export const fetchMenus = async (
+  context: unknown,
+  {
+    limit = 20,
+    offset = 0,
+    q,
+  }: {
+    limit?: number;
+    offset?: number;
+    q?: string;
+  } = {},
+): Promise<StoreMenusResponse> => {
   const params = new URLSearchParams();
   params.append('limit', limit.toString());
   params.append('offset', offset.toString());
   if (q) params.append('q', q);
 
-  const response = await fetch(`${baseMedusaConfig.baseUrl}/store/menus?${params}`, {
+  const response = await medusaFetch(context, `/store/menus?${params}`, {
     method: 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-publishable-api-key': baseMedusaConfig.publishableKey || '',
-    },
+    headers: { 'Content-Type': 'application/json' },
   });
 
   if (!response.ok) {
@@ -82,13 +83,10 @@ export const fetchMenus = async ({
 };
 
 // Fetch a specific menu by ID with full details
-export const fetchMenuById = async (id: string): Promise<StoreMenuResponse> => {
-  const response = await fetch(`${baseMedusaConfig.baseUrl}/store/menus/${id}`, {
+export const fetchMenuById = async (context: unknown, id: string): Promise<StoreMenuResponse> => {
+  const response = await medusaFetch(context, `/store/menus/${id}`, {
     method: 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-publishable-api-key': baseMedusaConfig.publishableKey || '',
-    },
+    headers: { 'Content-Type': 'application/json' },
   });
 
   if (!response.ok) {
@@ -102,7 +100,7 @@ export const fetchMenuById = async (id: string): Promise<StoreMenuResponse> => {
 };
 
 // Get featured menus (first 6 menus for homepage)
-export const getFeaturedMenus = async (): Promise<StoreMenuDTO[]> => {
-  const response = await fetchMenus({ limit: 6, offset: 0 });
+export const getFeaturedMenus = async (context: unknown): Promise<StoreMenuDTO[]> => {
+  const response = await fetchMenus(context, { limit: 6, offset: 0 });
   return response.menus;
 }; 

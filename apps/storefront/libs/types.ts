@@ -19,7 +19,8 @@ export interface NavigationItem {
 export type NavigationCollection = NavigationItem[];
 
 export interface SiteDetailsRootData {
-  store: StoreDTO;
+  /** `branded`: this deployment set its own name (CHEF_DISPLAY_NAME), shown in place of the demo chef's. */
+  store: StoreDTO & { branded?: boolean };
   settings: SiteSettings;
   headerNavigationItems: NavigationCollection;
   footerNavigationItems: NavigationCollection;

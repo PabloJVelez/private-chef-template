@@ -8,13 +8,13 @@ import { getMergedPageMeta } from '@libs/util/page';
 import type { LoaderFunctionArgs, MetaFunction } from 'react-router';
 import { useLoaderData } from 'react-router';
 
-export const loader = async ({ request }: LoaderFunctionArgs) => {
+export const loader = async ({ request, context }: LoaderFunctionArgs) => {
   try {
     const url = new URL(request.url);
     const limit = parseInt(url.searchParams.get('limit') || '12');
     const offset = parseInt(url.searchParams.get('offset') || '0');
     // Search is not needed for this page; only fetch paginated menus
-    const { menus, count } = await fetchMenus({ limit, offset });
+    const { menus, count } = await fetchMenus(context, { limit, offset });
 
     return {
       menus,

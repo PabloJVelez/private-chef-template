@@ -4,6 +4,7 @@ import type { LoaderFunctionArgs, MetaFunction, ActionFunctionArgs } from 'react
 import { useLoaderData, useSearchParams, redirect } from 'react-router';
 import { fetchMenus } from '@libs/util/server/data/menus.server';
 import { createChefEventRequest } from '@libs/util/server/data/chef-events.server';
+import { isMedusaTransportError } from '@libs/util/server/medusa-transport.server';
 import { fetchExperienceTypes } from '@libs/util/server/data/experience-types.server';
 import { getValidatedFormData } from 'remix-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -49,13 +50,20 @@ function parseAttribution(value?: string) {
 
 export const loader = async (args: LoaderFunctionArgs) => {
   try {
-    const [menusData, experienceTypesData] = await Promise.all([fetchMenus({ limit: 20 }), fetchExperienceTypes()]);
+    const [menusData, experienceTypesData] = await Promise.all([
+      fetchMenus(args.context, { limit: 20 }),
+      fetchExperienceTypes(args.context),
+    ]);
     return {
       menus: menusData.menus || [],
       experienceTypes: experienceTypesData.experience_types || [],
       success: true,
     };
   } catch (error) {
+    // a misconfigured storefront is a 503 error page, never an empty request form
+    if (isMedusaTransportError(error)) {
+      throw new Response(error.message, { status: 503, statusText: 'Store unavailable' });
+    }
     console.error('Failed to load request page data:', error);
     return {
       menus: [],
@@ -78,7 +86,7 @@ export const action = async (actionArgs: ActionFunctionArgs) => {
       return { errors, status: 400 };
     }
 
-    const response = await createChefEventRequest({
+    const response = await createChefEventRequest(actionArgs.context, {
       requestedDate: data.requestedDate,
       slotStart: data.slotStart,
       requestedTime: data.requestedTime,
@@ -100,6 +108,9 @@ export const action = async (actionArgs: ActionFunctionArgs) => {
     const successUrl = `/request/success?eventId=${response.chefEvent.id}`;
     return redirect(successUrl);
   } catch (error) {
+    if (isMedusaTransportError(error)) {
+      throw new Response(error.message, { status: 503, statusText: 'Store unavailable' });
+    }
     console.error('Failed to create chef event request:', error);
 
     if (error instanceof Error) {

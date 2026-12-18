@@ -16,15 +16,15 @@ import { getChefConfig } from '@libs/config/chef/chef-config';
 
 const chefConfig = getChefConfig();
 
-export const loader = async (_args: LoaderFunctionArgs) => {
+export const loader = async (args: LoaderFunctionArgs) => {
   let menus: any[] = [];
   let experienceTypes: any[] = [];
 
   try {
     const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Request timeout')), 10000));
 
-    const menusPromise = fetchMenus({ limit: 3 });
-    const experienceTypesPromise = fetchExperienceTypes().then((r) => r.experience_types ?? []);
+    const menusPromise = fetchMenus(args.context, { limit: 3 });
+    const experienceTypesPromise = fetchExperienceTypes(args.context).then((r) => r.experience_types ?? []);
 
     const [menusData, etData]: any[] = await Promise.race([
       Promise.all([menusPromise, experienceTypesPromise]),
