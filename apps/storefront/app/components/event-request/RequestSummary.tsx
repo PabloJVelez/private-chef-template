@@ -19,6 +19,7 @@ export interface RequestSummaryProps {
   onEditStep: (step: number, section?: string) => void;
   onSubmit: () => void;
   isSubmitting: boolean;
+  configuredPricesOnly?: boolean;
 }
 
 export const RequestSummary: FC<RequestSummaryProps> = ({
@@ -28,6 +29,7 @@ export const RequestSummary: FC<RequestSummaryProps> = ({
   onEditStep,
   onSubmit,
   isSubmitting,
+  configuredPricesOnly = false,
 }) => {
   const { watch } = useFormContext<EventRequestFormData>();
 
@@ -66,11 +68,12 @@ export const RequestSummary: FC<RequestSummaryProps> = ({
           experienceTypes,
           menus,
           menuId: formData.menuId,
+          configuredOnly: configuredPricesOnly,
         })
       : null;
   const totalPrice = pricePerPerson != null ? pricePerPerson * (formData.partySize || 0) : null;
   const showTbdPricingCopy =
-    !!(formData.menuId && formData.experienceTypeId && formData.eventType && formData.partySize) &&
+    !!((formData.menuId || configuredPricesOnly) && formData.experienceTypeId && formData.eventType && formData.partySize) &&
     pricePerPerson === null;
 
   // Format date (parse YYYY-MM-DD as local to avoid UTC offset issues)

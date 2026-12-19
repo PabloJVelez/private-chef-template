@@ -1,3 +1,4 @@
+import type { PriceDisplay } from '@libs/util/menu-pricing';
 import { medusaFetch } from '../medusa-transport.server';
 
 export interface StoreIngredientDTO {
@@ -36,6 +37,8 @@ export interface StoreMenuDTO {
   menu_experience_prices?: StoreMenuExperiencePriceDTO[];
   thumbnail?: string | null;
   allow_tbd_pricing?: boolean;
+  /** Added by the storefront's loaders, which know the experiences on offer. */
+  starting_price?: PriceDisplay;
   created_at: string;
   updated_at: string;
 }

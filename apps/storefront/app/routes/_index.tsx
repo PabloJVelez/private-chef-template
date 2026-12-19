@@ -12,9 +12,8 @@ import { ExperienceTypes } from '@app/components/chef/ExperienceTypes';
 import { fetchMenus, type StoreMenuDTO } from '@libs/util/server/data/menus.server';
 import { fetchExperienceTypes } from '@libs/util/server/data/experience-types.server';
 import { getMergedPageMeta } from '@libs/util/page';
-import { getChefConfig } from '@libs/config/chef/chef-config';
-
-const chefConfig = getChefConfig();
+import { chefConfigFromMatches, useChefConfig } from '@app/hooks/useChefConfig';
+import { experienceStartingPrice, menuStartingPrice } from '@libs/util/menu-pricing';
 
 export const loader = async (args: LoaderFunctionArgs) => {
   let menus: any[] = [];
@@ -23,17 +22,19 @@ export const loader = async (args: LoaderFunctionArgs) => {
   try {
     const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Request timeout')), 10000));
 
-    const menusPromise = fetchMenus(args.context, { limit: 3 });
-    const experienceTypesPromise = fetchExperienceTypes(args.context).then((r) => r.experience_types ?? []);
+    const menusPromise = fetchMenus(args.context, { limit: 100 });
+    const experienceTypesPromise = fetchExperienceTypes(args.context);
 
     const [menusData, etData]: any[] = await Promise.race([
       Promise.all([menusPromise, experienceTypesPromise]),
       timeoutPromise,
-    ]) as [any, any[]];
-    experienceTypes = etData ?? [];
+    ]) as [any, any];
+    const offered = etData?.failed ? null : (etData?.experience_types ?? []);
+    // prices cover every menu on offer, not only the three shown
+    experienceTypes = (offered ?? []).map((t: any) => ({ ...t, starting_price: experienceStartingPrice(t.id, menusData?.menus ?? null) }));
 
     // Trim to a safe, serializable snapshot to avoid circular/BigInt/etc.
-    menus = (menusData?.menus ?? []).map((m: any) => {
+    menus = (menusData?.menus ?? []).slice(0, 3).map((m: any) => {
       const menu = {
         id: String(m.id),
         name: String(m.name),
@@ -42,7 +43,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
         updated_at: m.updated_at ? new Date(m.updated_at).toISOString() : null,
         // Include courses with dishes for MenuListItem component
         courses: Array.isArray(m.courses)
-          ? m.courses.slice(0, 2).map((c: any) => ({
+          ? m.courses.map((c: any) => ({
               id: String(c.id),
               name: String(c.name),
               dishes: Array.isArray(c.dishes)
@@ -55,11 +56,8 @@ export const loader = async (args: LoaderFunctionArgs) => {
             }))
           : [],
         images: Array.isArray(m.images) ? m.images : [],
+        starting_price: menuStartingPrice(m, offered),
       };
-
-      // Debug log for first menu to understand structure
-      if (menus.length === 0) {
-      }
 
       return menu;
     });
@@ -86,8 +84,8 @@ export const loader = async (args: LoaderFunctionArgs) => {
   );
 };
 
-export const meta: MetaFunction<typeof loader> = () => {
-  const chefConfig = getChefConfig();
+export const meta: MetaFunction<typeof loader> = ({ matches }) => {
+  const chefConfig = chefConfigFromMatches(matches);
   return [
     { title: chefConfig.seo.title },
     {
@@ -113,6 +111,7 @@ function FeaturedMenusSection({ menus }: { menus: StoreMenuDTO[] }) {
 
 export default function IndexRoute() {
   const { menus, experienceTypes } = useLoaderData<typeof loader>();
+  const chefConfig = useChefConfig();
 
   return (
     <>

@@ -1,4 +1,4 @@
-import { getChefConfig } from '@libs/config/chef/chef-config';
+import { useChefConfig } from '@app/hooks/useChefConfig';
 import { LogoStoreName } from '@app/components/LogoStoreName/LogoStoreName';
 import { Container } from '@app/components/common/container/Container';
 // import { Select } from '@app/components/common/forms/inputs/Select';
@@ -18,6 +18,7 @@ import { SocialIcons } from './SocialIcons';
 export const Footer = () => {
   const { footerNavigationItems, settings } = useSiteDetails();
   const rootData = useRootLoaderData();
+  const chef = useChefConfig();
   const hasProducts = rootData?.hasPublishedProducts;
   // const fetcher = useFetcher();
   // const { regions } = useRegions();
@@ -49,8 +50,9 @@ export const Footer = () => {
             <div className="flex flex-col gap-5 text-center sm:text-left">
               <h4 className="font-bold">Culinary Experiences</h4>
               <p className="text-sm">
-                {getChefConfig().bio.short}
+                {chef.bio.short}
               </p>
+              {chef.location && <p className="text-sm">{chef.location}</p>}
             </div>
             <LogoStoreName />
           </div>

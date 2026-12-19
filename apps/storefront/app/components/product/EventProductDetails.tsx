@@ -1,4 +1,4 @@
-import { getChefConfig } from '@libs/config/chef/chef-config';
+import { useChefConfig } from '@app/hooks/useChefConfig';
 import { Container } from '@app/components/common/container/Container';
 import { Grid } from '@app/components/common/grid/Grid';
 import { GridColumn } from '@app/components/common/grid/GridColumn';
@@ -145,6 +145,7 @@ export const EventProductDetails = ({ product, chefEvent, menu }: EventProductDe
   const formRef = useRef<HTMLFormElement>(null);
   const addToCartFetcher = useFetcher<any>({ key: FetcherKeys.cart.createLineItem });
   const { toggleCartDrawer, cart } = useCart();
+  const chef = useChefConfig();
 
   const eventVariant = getEventVariant(product);
   const eventInfo = eventVariant?.sku ? parseEventSku(eventVariant.sku) : null;
@@ -464,11 +465,11 @@ export const EventProductDetails = ({ product, chefEvent, menu }: EventProductDe
                     <h3 className="text-2xl font-bold text-gray-900">About Your Chef</h3>
                   </div>
                   <div className="flex items-center gap-6">
-                    <img src={getChefConfig().portrait} alt="" className="w-20 h-20 rounded-full object-cover" />
+                    <img src={chef.portrait} alt="" className="w-20 h-20 rounded-full object-cover" />
                     <div className="flex-1">
-                      <h4 className="text-xl font-bold text-gray-900 mb-2">{getChefConfig().displayName}</h4>
-                      <p className="text-gray-600 font-medium mb-1">{getChefConfig().tagline}</p>
-                      <p className="text-sm text-gray-500">{getChefConfig().bio.short}</p>
+                      <h4 className="text-xl font-bold text-gray-900 mb-2">{chef.displayName}</h4>
+                      <p className="text-gray-600 font-medium mb-1">{chef.tagline}</p>
+                      <p className="text-sm text-gray-500">{chef.bio.short}</p>
                     </div>
                   </div>
                 </div>

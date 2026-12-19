@@ -1,5 +1,7 @@
 import { Container } from "@app/components/common/container";
 import { getChefConfig } from "@libs/config/chef/chef-config";
+import { chefConfigFromMatches } from "@app/hooks/useChefConfig";
+import { getMedusaTransport } from "@libs/util/server/medusa-transport.server";
 import {
   fetchSocialGalleryPosts,
   type StoreSocialGalleryCategory,
@@ -25,7 +27,7 @@ const categoryFilters: {
   { label: "Press / Collabs", value: "press_collabs" },
 ];
 
-export const loader = async ({ request }: LoaderFunctionArgs) => {
+export const loader = async ({ request, context }: LoaderFunctionArgs) => {
   const url = new URL(request.url);
   const requestedPage = Number(url.searchParams.get("page") || 1);
   const page =
@@ -38,6 +40,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     categoryFilters.find(
       (item) => item.value === url.searchParams.get("category"),
     )?.value || "all";
+  // The social gallery is not part of a chef's Worker yet: an empty gallery, not another store's or a failed call.
+  if (getMedusaTransport(context).kind === "service-binding") {
+    return data({ posts: [] as StoreSocialGalleryPostDTO[], count: 0, categories: [] as StoreSocialGalleryCategory[], page, category, unavailable: false });
+  }
   const response = await fetchSocialGalleryPosts(page, category);
   // Live gallery posts take precedence. Only the untouched demo gets sample photographs.
   if (chefConfig.demo && page === 1 && category === "all" && !response.unavailable && response.count === 0) {
@@ -69,11 +75,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   );
 };
 
-export const meta: MetaFunction<typeof loader> = () => [
-  { title: `From the Kitchen | ${chefConfig.name}` },
+export const meta: MetaFunction<typeof loader> = ({ matches }) => [
+  { title: `From the Kitchen | ${chefConfigFromMatches(matches).name}` },
   {
     name: "description",
-    content: `Recent dishes, events, and behind-the-scenes moments from ${chefConfig.name}.`,
+    content: `Recent dishes, events, and behind-the-scenes moments from ${chefConfigFromMatches(matches).name}.`,
   },
 ];
 

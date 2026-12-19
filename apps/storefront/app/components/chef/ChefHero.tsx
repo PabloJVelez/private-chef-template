@@ -1,11 +1,9 @@
 import { ActionList } from '@app/components/common/actions-list/ActionList';
 import { Container } from '@app/components/common/container/Container';
 import type { CustomAction, ImageField } from '@libs/types';
-import { getChefConfig } from '@libs/config/chef/chef-config';
+import { useChefConfig } from '@app/hooks/useChefConfig';
 import clsx from 'clsx';
 import type { FC } from 'react';
-
-const chefConfig = getChefConfig();
 
 export interface ChefHeroProps {
   className?: string;
@@ -22,13 +20,10 @@ export const ChefHero: FC<ChefHeroProps> = ({
   className,
   backgroundClassName,
   actionsClassName,
-  chefName = chefConfig.displayName,
-  tagline = chefConfig.hero.tagline,
-  description = chefConfig.hero.description,
-  image = {
-    url: chefConfig.hero.imageUrl,
-    alt: chefConfig.hero.imageAlt,
-  },
+  chefName,
+  tagline,
+  description,
+  image,
   actions = [
     {
       label: 'Browse Our Menus',
@@ -40,9 +35,12 @@ export const ChefHero: FC<ChefHeroProps> = ({
     },
   ],
 }) => {
+  const { displayName, hero } = useChefConfig();
+  const imageUrl = image?.url ?? hero.imageUrl;
+
   return (
     <>
-      {image?.url && <link rel="preload" href={image?.url} as="image" />}
+      {imageUrl && <link rel="preload" href={imageUrl} as="image" />}
       <Container className={clsx('flex flex-col justify-center items-center relative w-full bg-accent-50', className)}>
         <div
           className={clsx(
@@ -51,15 +49,15 @@ export const ChefHero: FC<ChefHeroProps> = ({
           )}
           style={{
             // Add a subtle tint to improve text readability over the image
-            backgroundImage: `linear-gradient(to bottom, rgba(0,0,0,0.35), rgba(0,0,0,0.35)), url(${image?.url})`,
+            backgroundImage: `linear-gradient(to bottom, rgba(0,0,0,0.35), rgba(0,0,0,0.35)), url(${imageUrl})`,
           }}
         />
         <div className="overflow-hidden z-10 w-full text-white">
           <div className="inline-grid gap-6 w-full text-center">
-            <h4 className="font-italiana text-xl md:text-2xl tracking-wider text-white">{tagline}</h4>
-            <h1 className="text-5xl md:text-7xl lg:text-8xl font-italiana text-white drop-shadow-lg">{chefName}</h1>
+            <h4 className="font-italiana text-xl md:text-2xl tracking-wider text-white">{tagline ?? hero.tagline}</h4>
+            <h1 className="text-5xl md:text-7xl lg:text-8xl font-italiana text-white drop-shadow-lg">{chefName ?? displayName}</h1>
             <p className="max-w-2xl mx-auto text-base md:text-lg leading-relaxed text-white drop-shadow-md">
-              {description}
+              {description ?? hero.description}
             </p>
           </div>
 

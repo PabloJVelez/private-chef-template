@@ -1,3 +1,4 @@
+import type { PriceDisplay } from '@libs/util/menu-pricing';
 import { isMedusaTransportError, medusaFetch } from '../medusa-transport.server';
 
 export interface StoreExperienceTypeDTO {
@@ -25,6 +26,8 @@ export interface StoreExperienceTypeDTO {
   min_party_size: number;
   max_party_size?: number | null;
   is_active: boolean;
+  /** Added by the storefront's loaders: the lowest price over the menus on offer. */
+  starting_price?: PriceDisplay;
   is_featured: boolean;
   sort_order: number;
   created_at: string;
@@ -33,6 +36,8 @@ export interface StoreExperienceTypeDTO {
 
 export interface StoreExperienceTypesResponse {
   experience_types: StoreExperienceTypeDTO[];
+  /** The list could not be read: an empty list here does not mean the chef offers nothing. */
+  failed?: boolean;
 }
 
 export async function fetchExperienceTypes(context: unknown): Promise<StoreExperienceTypesResponse> {
@@ -44,7 +49,7 @@ export async function fetchExperienceTypes(context: unknown): Promise<StoreExper
 
     if (!response.ok) {
       console.error(`Failed to fetch experience types: ${response.status}`);
-      return { experience_types: [] };
+      return { experience_types: [], failed: true };
     }
 
     return await response.json();
@@ -52,7 +57,7 @@ export async function fetchExperienceTypes(context: unknown): Promise<StoreExper
     // a misconfigured storefront is never shown as "no experiences"
     if (isMedusaTransportError(error)) throw error;
     console.error('Error fetching experience types:', error);
-    return { experience_types: [] };
+    return { experience_types: [], failed: true };
   }
 }
 

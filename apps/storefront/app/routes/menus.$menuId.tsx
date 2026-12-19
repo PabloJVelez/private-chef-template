@@ -2,6 +2,8 @@ import { Breadcrumbs } from '@app/components/common/breadcrumbs';
 import { Container } from '@app/components/common/container';
 import { MenuTemplate } from '@app/templates/MenuTemplate';
 import { fetchMenuById } from '@libs/util/server/data/menus.server';
+import { fetchExperienceTypes } from '@libs/util/server/data/experience-types.server';
+import { menuStartingPrice } from '@libs/util/menu-pricing';
 import { getMergedPageMeta } from '@libs/util/page';
 import { type LoaderFunctionArgs, type MetaFunction, redirect } from 'react-router';
 import { useLoaderData } from 'react-router';
@@ -15,13 +17,20 @@ export const loader = async (args: LoaderFunctionArgs) => {
       throw redirect('/menus');
     }
 
-    const { menu } = await fetchMenuById(args.context, menuId);
+    const [{ menu }, { experience_types, failed }] = await Promise.all([
+      fetchMenuById(args.context, menuId),
+      fetchExperienceTypes(args.context),
+    ]);
 
     if (!menu) {
       throw redirect('/404');
     }
 
-    return { menu, success: true };
+    return {
+      menu: { ...menu, starting_price: menuStartingPrice(menu, failed ? null : experience_types) },
+      experienceTypes: experience_types.filter((t) => t.is_active),
+      success: true,
+    };
   } catch (error) {
     console.error('Failed to load menu:', error);
     throw redirect('/404');
@@ -69,19 +78,21 @@ export const meta: MetaFunction<MenuPageLoaderData> = ({ data, location }) => {
         },
         recipeCategory: 'Private dining',
         recipeCuisine: 'Contemporary',
-        offers: {
-          '@type': 'Offer',
-          priceCurrency: 'USD',
-          price: '99.99',
-          description: 'Starting price per person for culinary experiences',
-        },
+        ...('cents' in menu.starting_price && {
+          offers: {
+            '@type': 'Offer',
+            priceCurrency: 'USD',
+            price: (menu.starting_price.cents / 100).toFixed(2),
+            description: 'Starting price per person',
+          },
+        }),
       }),
     },
   ];
 };
 
 export default function MenuDetailRoute() {
-  const { menu } = useLoaderData<MenuPageLoaderData>();
+  const { menu, experienceTypes } = useLoaderData<MenuPageLoaderData>();
 
   if (!menu) return null;
 
@@ -110,7 +121,7 @@ export default function MenuDetailRoute() {
         <Breadcrumbs breadcrumbs={breadcrumbs} />
       </div>
 
-      <MenuTemplate menu={menu} />
+      <MenuTemplate menu={menu} experienceTypes={experienceTypes} />
     </Container>
   );
 }

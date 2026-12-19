@@ -1,5 +1,6 @@
 import { Image } from '@app/components/common/images/Image';
 import type { StoreMenuDTO } from '@libs/util/server/data/menus.server';
+import { priceLabel } from '@libs/util/menu-pricing';
 import clsx from 'clsx';
 import type { FC } from 'react';
 import { Link } from 'react-router';
@@ -20,7 +21,6 @@ export const MenuListItem: FC<MenuListItemProps> = ({
   previewOnly = false,
 }) => {
   const courseCount = menu.courses?.length || 0;
-  const estimatedTime = "3-4 hours"; // Default estimate since not in data model yet
   
   // Generate a description from the first few dishes with defensive programming
   const description = menu.courses
@@ -100,7 +100,7 @@ export const MenuListItem: FC<MenuListItemProps> = ({
             {menu.name}
           </h3>
           <p className={clsx('text-gray-600', tightMobile ? 'text-[17px] md:text-sm mt-0.5' : 'text-sm mt-1')}>
-            {courseCount} course{courseCount !== 1 ? 's' : ''} • {estimatedTime}
+            {courseCount} course{courseCount !== 1 ? 's' : ''}
           </p>
         </div>
         
@@ -120,7 +120,7 @@ export const MenuListItem: FC<MenuListItemProps> = ({
         {/* Footer */}
         <div className={clsx('flex items-center justify-between border-t border-gray-100 mt-auto', tightMobile ? 'pt-2' : 'pt-2')}>
           <div className={clsx('text-gray-600', tightMobile ? 'text-xl md:text-sm' : 'text-sm')}>
-            <span className="font-medium">From $99.99</span> per person
+            <span className="font-medium">{priceLabel(menu.starting_price ?? { kind: 'unavailable' })}</span>
           </div>
           <div className={clsx('font-medium text-blue-600 flex items-center', tightMobile ? 'text-xl md:text-sm' : 'text-sm')}>
             View Menu
