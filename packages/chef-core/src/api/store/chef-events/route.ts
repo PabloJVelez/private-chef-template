@@ -3,8 +3,8 @@ import { z } from "@medusajs/framework/zod"
 import { createChefEventWorkflow } from "../../../workflows/create-chef-event"
 import { EXPERIENCE_TYPE_MODULE } from "../../../modules/experience-type"
 import { MENU_MODULE } from "../../../modules/menu"
+import { STOREFRONT_VISIBLE_MENU_STATUSES } from "../../../modules/menu/constants"
 import type ExperienceTypeModuleService from "../../../modules/experience-type/service"
-import { fallbackPricePerPersonFromStrings } from "../../../lib/chef-event-legacy-pricing"
 import { chefEventReceipt, SUBMISSION_KEY } from "../../../modules/chef-event/submission"
 import { MedusaError } from "@medusajs/framework/utils"
 
@@ -47,6 +47,14 @@ const createStoreChefEventSchema = z.object({
   submission_key: z.string().regex(SUBMISSION_KEY, "Invalid submission key").optional(),
 })
 
+/** Dollars per person, or 0 ("price to agree") when nothing is configured. An unreadable price is an error. */
+function priceFromCents(value: unknown): number {
+  if (value === null || value === undefined) return 0
+  const cents = Number(value)
+  if (!Number.isFinite(cents) || cents < 0) throw new Error("The configured price could not be read")
+  return cents / 100
+}
+
 export async function POST(
   req: MedusaRequest,
   res: MedusaResponse
@@ -58,63 +66,37 @@ export async function POST(
 
     let eventType = validatedData.eventType.trim()
     let experienceTypeId: string | null = validatedData.experience_type_id?.trim() || null
-    let experienceSlug: string | null = null
-    let pricePerPerson: number | null = null
+    let pricePerPerson = 0
 
     if (experienceTypeId) {
       try {
         const experienceTypeSvc = req.scope.resolve(EXPERIENCE_TYPE_MODULE) as ExperienceTypeModuleService
         const experienceType = await experienceTypeSvc.retrieveExperienceType(experienceTypeId)
         eventType = experienceType.name
-        experienceSlug = experienceType.slug ?? null
       } catch {
         logger.warn(`Experience type ${experienceTypeId} not found, using provided eventType`)
         experienceTypeId = null
-        experienceSlug = null
       }
     }
 
     const menuId = validatedData.templateProductId?.trim() || null
 
-    // Menu + experience: matrix is authoritative — no legacy/catalog fallback (avoids wrong totals).
+    // The chef's own prices only. Nothing configured is "price to agree", stored as a $0 total (see the storefront's
+    // copy). A lookup that fails is an error, never a $0 total: the request is refused and nothing is written.
     if (menuId && experienceTypeId) {
-      try {
-        const menuModuleService = req.scope.resolve(MENU_MODULE) as any
-        const prices = await menuModuleService.listMenuExperiencePrices({
-          menu_id: menuId,
-          experience_type_id: experienceTypeId,
-        })
-        if (prices.length > 0) {
-          const cents = Number(prices[0].price_per_person)
-          if (Number.isFinite(cents) && cents > 0) {
-            pricePerPerson = cents / 100
-          }
-        }
-      } catch (err) {
-        logger.warn(`Failed to look up menu pricing: ${err instanceof Error ? err.message : String(err)}`)
+      const menuModuleService = req.scope.resolve(MENU_MODULE) as any
+      const [menu] = await menuModuleService.listMenus({ id: menuId, status: { $in: STOREFRONT_VISIBLE_MENU_STATUSES } }, { take: 1 })
+      if (!menu) {
+        res.status(400).json({ type: MedusaError.Types.INVALID_DATA, message: "This menu is no longer available. Choose another menu." })
+        return
       }
-
-      // No matrix row or zero price: store $0 total; host and chef agree pricing before acceptance (see storefront copy).
-      if (pricePerPerson == null) {
-        pricePerPerson = 0
-      }
-    } else {
-      // No menu (or no experience id): catalog, then legacy
-      if (experienceTypeId) {
-        try {
-          const experienceTypeSvc = req.scope.resolve(EXPERIENCE_TYPE_MODULE) as ExperienceTypeModuleService
-          const experienceType = await experienceTypeSvc.retrieveExperienceType(experienceTypeId)
-          if (experienceType.price_per_unit != null) {
-            pricePerPerson = Number(experienceType.price_per_unit) / 100
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      if (pricePerPerson == null) {
-        pricePerPerson = fallbackPricePerPersonFromStrings(eventType, experienceSlug)
-      }
+      const [price] = await menuModuleService.listMenuExperiencePrices({ menu_id: menuId, experience_type_id: experienceTypeId })
+      pricePerPerson = priceFromCents(price?.price_per_person)
+    } else if (experienceTypeId) {
+      // no menu chosen: the experience's own price, when it has one
+      const experienceTypeSvc = req.scope.resolve(EXPERIENCE_TYPE_MODULE) as ExperienceTypeModuleService
+      const experienceType = await experienceTypeSvc.retrieveExperienceType(experienceTypeId)
+      pricePerPerson = priceFromCents(experienceType.price_per_unit)
     }
 
     const totalPrice = pricePerPerson * validatedData.partySize
