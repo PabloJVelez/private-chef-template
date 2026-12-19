@@ -18,6 +18,14 @@ import {
 import ChefEventModel from './models/chef-event';
 import { submissionMatches, type SubmissionCandidate } from './submission';
 
+/**
+ * What a new request has to reach: the chef's notification and, for a store with a connected calendar, its
+ * calendar. One event per destination, enqueued in the transaction that writes the request (createChefEventRequest).
+ */
+export const CHEF_EVENT_REQUEST_EVENTS = ['chef-event.requested', 'google-calendar.sync-requested'] as const;
+/** Bounded delivery attempts for those events (the event bus default is a single attempt), with exponential backoff. */
+export const CHEF_EVENT_REQUEST_ATTEMPTS = 5;
+
 /** A stored request answering a copy of its submission, or a conflict when the key was used for another one. */
 export function replayOrConflict(existing: any, candidate: SubmissionCandidate) {
   if (!submissionMatches(existing, candidate)) {
@@ -49,6 +57,27 @@ class ChefEventModuleService extends MedusaService({
   AcceptanceAttempt,
   ChefEvent: ChefEventModel,
 }) {
+  /**
+   * Writes a new request and enqueues its delivery work in one transaction: the request row and one durable event
+   * per destination (CHEF_EVENT_REQUEST_EVENTS, with bounded attempts) commit together or not at all. The events
+   * are not part of a workflow event group, so crash recovery of the calling workflow cannot clear them; they are
+   * delivered from the store's alarm. Nothing external is called inside the transaction: the event bus only records
+   * the work. Fails (writing nothing) when the module has no event bus.
+   */
+  @InjectTransactionManager()
+  async createChefEventRequest(data: Record<string, any>, @MedusaContext() sharedContext: Context<EntityManager> = {}) {
+    const eventBus = (this as unknown as { eventBusModuleService_?: { emit(messages: unknown, options?: Record<string, unknown>): Promise<void> } })
+      .eventBusModuleService_;
+    if (!eventBus) throw new Error('chef-event requests need the event bus to record their notifications');
+    const created = await this.createChefEvents(data as any, sharedContext);
+    const chefEvent = Array.isArray(created) ? created[0] : created;
+    for (const name of CHEF_EVENT_REQUEST_EVENTS) {
+      const eventData = name === 'google-calendar.sync-requested' ? { chefEventId: chefEvent.id, operation: 'upsert' } : { chefEventId: chefEvent.id };
+      await eventBus.emit({ name, data: eventData }, { attempts: CHEF_EVENT_REQUEST_ATTEMPTS });
+    }
+    return chefEvent;
+  }
+
   /** The request created by a storefront submission, if any (see submission.ts). */
   async retrieveSubmission(submissionKey: string) {
     const [existing] = await this.listChefEvents({ submission_key: submissionKey }, { take: 1 });
@@ -65,8 +94,7 @@ class ChefEventModuleService extends MedusaService({
     candidate: SubmissionCandidate,
   ): Promise<{ chefEvent: any; replayed: boolean }> {
     try {
-      const created = await this.createChefEvents(data as any);
-      return { chefEvent: Array.isArray(created) ? created[0] : created, replayed: false };
+      return { chefEvent: await this.createChefEventRequest(data), replayed: false };
     } catch (err) {
       const existing = await this.retrieveSubmission(data.submission_key);
       if (!existing) throw err;

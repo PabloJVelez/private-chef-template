@@ -1,6 +1,5 @@
 import { availableSlots, requireSlot } from '../lib/availability/query';
-import { createStep, createWorkflow, StepResponse, when, WorkflowResponse } from '@medusajs/framework/workflows-sdk';
-import { emitEventStep } from '@medusajs/medusa/core-flows';
+import { createStep, createWorkflow, StepResponse, WorkflowResponse } from '@medusajs/framework/workflows-sdk';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
 import { replayOrConflict } from '../modules/chef-event/service';
 import type { SubmissionCandidate } from '../modules/chef-event/submission';
@@ -94,8 +93,7 @@ const createChefEventStep = createStep(
       );
       return new StepResponse(submitted);
     }
-    const created = await chefEventModuleService.createChefEvents(data);
-    const chefEvent = Array.isArray(created) ? created[0] : created;
+    const chefEvent = await chefEventModuleService.createChefEventRequest(data);
 
     return new StepResponse({ chefEvent, replayed: false });
   },
@@ -104,25 +102,10 @@ const createChefEventStep = createStep(
 export const createChefEventWorkflow = createWorkflow(
   'create-chef-event-workflow',
   function (input: CreateChefEventWorkflowInput) {
+    // The request and its notifications are recorded together inside the step (createChefEventRequest), so a
+    // crash after the write cannot lose them and a failure before it leaves neither. A copy of a submission
+    // (replayed) records nothing.
     const { chefEvent, replayed } = createChefEventStep(input);
-
-    // a copy of a submission notifies nobody again: its request's events were emitted when it was created
-    when({ replayed }, ({ replayed }) => !replayed).then(() => {
-      emitEventStep({
-        eventName: 'chef-event.requested',
-        data: {
-          chefEventId: chefEvent.id,
-        },
-      }).config({ name: 'emit-chef-event-requested' });
-
-      emitEventStep({
-        eventName: 'google-calendar.sync-requested',
-        data: {
-          chefEventId: chefEvent.id,
-          operation: 'upsert',
-        },
-      }).config({ name: 'emit-google-calendar-sync-requested' });
-    });
 
     return new WorkflowResponse({
       chefEvent,
