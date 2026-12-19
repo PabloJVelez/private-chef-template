@@ -15,13 +15,14 @@ export interface PartySizeSelectorProps {
   className?: string;
   experienceTypes?: StoreExperienceTypeDTO[];
   menus?: StoreMenuDTO[];
+  configuredPricesOnly?: boolean;
 }
 
 const PARTY_SIZE_PRESETS = [2, 4, 6, 8, 10, 12];
 const MIN_PARTY_SIZE = 2;
 const MAX_PARTY_SIZE = 50;
 
-export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, experienceTypes = [], menus = [] }) => {
+export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, experienceTypes = [], menus = [], configuredPricesOnly = false }) => {
   const { watch, setValue, formState: { errors } } = useFormContext<EventRequestFormData>();
   const partySize = watch('partySize') || 4;
   const eventType = watch('eventType');
@@ -38,12 +39,13 @@ export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, exper
       experienceTypes,
       menus,
       menuId,
+      configuredOnly: configuredPricesOnly,
     });
   };
 
   const price = getPrice();
   const totalPrice = price != null ? price * partySize : 0;
-  const menuAndExperienceSelected = !!(menuId && experienceTypeId);
+  const menuAndExperienceSelected = !!((menuId || configuredPricesOnly) && experienceTypeId);
   const showTbdPricingCopy = menuAndExperienceSelected && price === null;
 
   const handlePartySizeChange = (newSize: number) => {

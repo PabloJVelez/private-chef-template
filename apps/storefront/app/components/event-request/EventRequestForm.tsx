@@ -31,6 +31,8 @@ export interface EventRequestFormProps {
   initialValues?: Partial<EventRequestFormData>;
   /** This form's submission key (the request route's loader): the same for every copy of one submission */
   submissionKey?: string;
+  /** Show only prices the chef configured (see estimatePricePerPersonForRequest). */
+  configuredPricesOnly?: boolean;
 }
 
 // Type for action response
@@ -96,7 +98,7 @@ function mergeExperienceDefaults(
   };
 }
 
-export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceTypes = [], initialValues = {}, submissionKey }) => {
+export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceTypes = [], initialValues = {}, submissionKey, configuredPricesOnly }) => {
   const [currentStep, setCurrentStep] = useState(1);
   const [attributionValue, setAttributionValue] = useState('');
   const attributionInputRef = useRef<HTMLInputElement>(null);
@@ -325,7 +327,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
                     key: `step1-guests-${currentStep}`,
                     defaultOpen: false,
                     header: renderSectionHeader('Number of Guests', { complete: isPartySizeComplete }),
-                    children: <PartySizeSelector experienceTypes={experienceTypes} menus={menus} />,
+                    children: <PartySizeSelector experienceTypes={experienceTypes} menus={menus} configuredPricesOnly={configuredPricesOnly} />,
                   })}
                 </>
               );
@@ -388,6 +390,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
       case 4:
         return (
           <RequestSummary
+            configuredPricesOnly={configuredPricesOnly}
             menus={menus}
             experienceTypes={experienceTypes}
             onEditStep={(step: number, section?: string) => {

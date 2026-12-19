@@ -1,14 +1,14 @@
 import { Link, type MetaFunction } from 'react-router';
-import { getChefConfig } from '@libs/config/chef/chef-config';
+import { chefConfigFromMatches, useChefConfig } from '@app/hooks/useChefConfig';
 
-const chef = getChefConfig();
-
-export const meta: MetaFunction = () => [
-  { title: `About ${chef.displayName}` },
-  { name: 'description', content: chef.bio.short },
-];
+export const meta: MetaFunction = ({ matches }) => {
+  const chef = chefConfigFromMatches(matches);
+  return [{ title: `About ${chef.displayName}` }, { name: 'description', content: chef.bio.short }];
+};
 
 export default function AboutChefRoute() {
+  const chef = useChefConfig();
+
   return (
     <article className="mx-auto max-w-7xl px-5 py-8 sm:px-10 lg:py-14">
       <header className="grid overflow-hidden rounded-2xl bg-[#373e30] text-[#fff9eb] md:grid-cols-2">
@@ -21,6 +21,7 @@ export default function AboutChefRoute() {
           <p className="mb-5 text-sm uppercase tracking-[0.18em]">{chef.tagline}</p>
           <h1 className="font-italiana text-6xl leading-none lg:text-8xl">{chef.name}</h1>
           <p className="mt-6 max-w-md text-xl leading-relaxed">{chef.bio.short}</p>
+          {chef.location && <p className="mt-4 text-sm">{chef.location}</p>}
           <div className="mt-8 flex flex-wrap items-center gap-6">
             <Link to="/menus" className="rounded-full bg-[#fff9eb] px-6 py-3 text-[#373e30] hover:bg-white">View menus</Link>
             <Link to="/request" className="underline underline-offset-4">Request an event</Link>

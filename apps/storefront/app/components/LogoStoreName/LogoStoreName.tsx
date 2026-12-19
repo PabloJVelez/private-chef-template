@@ -1,4 +1,4 @@
-import { getChefConfig } from '@libs/config/chef/chef-config';
+import { useChefConfig } from '@app/hooks/useChefConfig';
 import { Image } from '@app/components/common/images/Image';
 import { useSiteDetails } from '@app/hooks/useSiteDetails';
 import clsx from 'clsx';
@@ -13,6 +13,7 @@ const LogoHeader: FC<PropsWithChildren & { primary: boolean | undefined; classNa
 
 export const LogoStoreName: FC<{ primary?: boolean; className?: string }> = ({ primary, className }) => {
   const { store, settings } = useSiteDetails();
+  const chef = useChefConfig();
 
   if (!store || !settings) return null;
 
@@ -24,7 +25,7 @@ export const LogoStoreName: FC<{ primary?: boolean; className?: string }> = ({ p
       className={clsx('logo-header flex flex-nowrap items-center justify-center gap-x-2 gap-y-2 sm:gap-x-4', className)}
     >
       <LogoHeader primary={primary} className="xs:text-2xl whitespace-nowrap text-lg font-bold font-aboreto">
-        {store.branded ? store.name : getChefConfig().demo ? getChefConfig().displayName : store.name}
+        {store.branded ? store.name : chef.demo ? chef.displayName : store.name}
       </LogoHeader>
     </Link>
   );

@@ -1,4 +1,6 @@
-import { getChefConfig } from '@libs/config/chef/chef-config';
+import { chefConfigFromMatches } from '@app/hooks/useChefConfig';
+import { menuStartingPrice } from '@libs/util/menu-pricing';
+import { fetchExperienceTypes } from '@libs/util/server/data/experience-types.server';
 import { Breadcrumbs } from '@app/components/common/breadcrumbs';
 import { Container } from '@app/components/common/container';
 import { MenuCarousel } from '@app/components/menu/MenuCarousel';
@@ -14,10 +16,13 @@ export const loader = async ({ request, context }: LoaderFunctionArgs) => {
     const limit = parseInt(url.searchParams.get('limit') || '12');
     const offset = parseInt(url.searchParams.get('offset') || '0');
     // Search is not needed for this page; only fetch paginated menus
-    const { menus, count } = await fetchMenus(context, { limit, offset });
+    const [{ menus, count }, { experience_types, failed }] = await Promise.all([
+      fetchMenus(context, { limit, offset }),
+      fetchExperienceTypes(context),
+    ]);
 
     return {
-      menus,
+      menus: menus.map((menu) => ({ ...menu, starting_price: menuStartingPrice(menu, failed ? null : experience_types) })),
       count,
       limit,
       offset,
@@ -35,10 +40,10 @@ export const loader = async ({ request, context }: LoaderFunctionArgs) => {
   }
 };
 
-export const meta: MetaFunction<typeof loader> = ({ data }) => {
+export const meta: MetaFunction<typeof loader> = ({ data, matches }) => {
   const count = data?.count || 0;
 
-  const title = `Menus | ${getChefConfig().displayName}`;
+  const title = `Menus | ${chefConfigFromMatches(matches).displayName}`;
 
   const description = `Browse ${count} expertly crafted menus. From intimate dinners to group celebrations, find the perfect menu for your culinary experience.`;
 

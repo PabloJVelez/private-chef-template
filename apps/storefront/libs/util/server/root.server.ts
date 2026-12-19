@@ -1,6 +1,7 @@
 import type { SiteDetailsRootData } from '@libs/types';
 
 import { footerNavigationItems, headerNavigationItems } from '@libs/config/site/navigation-items';
+import { chefConfigFromProfile, type StoreChefProfile } from '@libs/config/chef/chef-profile';
 import { siteSettings } from '@libs/config/site/site-settings';
 import type { HttpTypes } from '@medusajs/types';
 import { type LoaderFunctionArgs, data as remixData } from 'react-router';
@@ -24,16 +25,24 @@ async function workersRootData(request: Request, context: unknown) {
     if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
     return res.json();
   };
-  const [{ regions }, productsResponse] = await Promise.all([
+  /** A store API built before chef profiles has no such route (404); any other failure is an error. */
+  const readProfile = async () => {
+    const res = await medusaFetch(context, '/store/chef-profile');
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`/store/chef-profile: HTTP ${res.status}`);
+    return ((await res.json()) as { chef_profile: StoreChefProfile | null }).chef_profile;
+  };
+  const [{ regions }, productsResponse, profile] = await Promise.all([
     read('/store/regions') as Promise<{ regions: HttpTypes.StoreRegion[] }>,
     (read('/store/products?limit=1&fields=id') as Promise<{ products: { id: string }[] }>).catch((error) => {
       if (isMedusaTransportError(error)) throw error;
       return { products: [] };
     }),
+    readProfile(),
   ]);
   const selectedId = await getSelectedRegionId(request.headers);
   const region = regions.find((r) => r.id === selectedId) ?? regions[0];
-  return { region, regions, productsResponse, cart: null, customer: null };
+  return { region, regions, productsResponse, cart: null, customer: null, chef: chefConfigFromProfile(profile, process.env.CHEF_DISPLAY_NAME) };
 }
 
 export const getRootLoader = async (args: LoaderFunctionArgs) => {
@@ -48,7 +57,7 @@ export const getRootLoader = async (args: LoaderFunctionArgs) => {
 
 const rootLoader = async ({ request, context }: LoaderFunctionArgs) => {
   const onWorkers = getMedusaTransport(context).kind === 'service-binding';
-  const { region, regions, productsResponse, cart, customer } = onWorkers
+  const { region, regions, productsResponse, cart, customer, chef } = onWorkers
     ? await workersRootData(request, context)
     : await (async () => {
         const region = await getSelectedRegion(request.headers);
@@ -58,7 +67,7 @@ const rootLoader = async ({ request, context }: LoaderFunctionArgs) => {
           getCustomer(request),
           fetchProducts(request, { limit: 1, fields: 'id' }).catch(() => ({ products: [] })),
         ]);
-        return { region, regions, productsResponse, cart, customer };
+        return { region, regions, productsResponse, cart, customer, chef: undefined };
       })();
 
   const headers = new Headers();
@@ -95,13 +104,15 @@ const rootLoader = async ({ request, context }: LoaderFunctionArgs) => {
       hasPublishedProducts: productsResponse.products.length > 0,
       siteDetails: {
         store: {
-          // per-deployment branding (two-chef pilot): each chef's storefront Worker sets CHEF_DISPLAY_NAME
-          name: process.env.CHEF_DISPLAY_NAME || 'Private Chef',
-          branded: Boolean(process.env.CHEF_DISPLAY_NAME),
+          // a chef's Worker shows its own store's chef; CHEF_DISPLAY_NAME names a store that has no profile yet
+          name: chef?.displayName || process.env.CHEF_DISPLAY_NAME || 'Private Chef',
+          branded: Boolean(chef || process.env.CHEF_DISPLAY_NAME),
         },
-        settings: siteSettings,
-        headerNavigationItems,
-        footerNavigationItems,
+        settings: chef ? { ...siteSettings, description: chef.seo.description } : siteSettings,
+        chef,
+        // the social gallery is not part of a chef's Worker yet
+        headerNavigationItems: headerNavigationItems.filter((item) => !chef || item.url !== '/gallery'),
+        footerNavigationItems: footerNavigationItems.filter((item) => !chef || item.url !== '/gallery'),
       } as SiteDetailsRootData,
       cart: cart,
     },

@@ -5,7 +5,7 @@ import { useLoaderData, useSearchParams, redirect } from 'react-router';
 import { useState } from 'react';
 import { fetchMenus } from '@libs/util/server/data/menus.server';
 import { ChefEventSubmissionConflictError, createChefEventRequest } from '@libs/util/server/data/chef-events.server';
-import { isMedusaTransportError } from '@libs/util/server/medusa-transport.server';
+import { getMedusaTransport, isMedusaTransportError } from '@libs/util/server/medusa-transport.server';
 import { fetchExperienceTypes } from '@libs/util/server/data/experience-types.server';
 import { getValidatedFormData } from 'remix-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -61,6 +61,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
       // one key per form: a double click, a resent form or a retry after an error repeat it, so the store creates
       // one request for them (the page keeps the first key it was given across revalidations)
       submissionKey: crypto.randomUUID(),
+      configuredPricesOnly: getMedusaTransport(args.context).kind === 'service-binding',
       success: true,
     };
   } catch (error) {
@@ -73,6 +74,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
       menus: [],
       experienceTypes: [],
       submissionKey: crypto.randomUUID(),
+      configuredPricesOnly: true,
       success: false,
     };
   }
@@ -162,7 +164,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => {
 };
 
 export default function RequestPage() {
-  const { menus, experienceTypes, submissionKey: loadedKey } = useLoaderData<typeof loader>();
+  const { menus, experienceTypes, submissionKey: loadedKey, configuredPricesOnly } = useLoaderData<typeof loader>();
   // the first key this page got: revalidation after an action (e.g. an error) must not change it
   const [submissionKey] = useState(loadedKey);
   const [searchParams] = useSearchParams();
@@ -182,7 +184,7 @@ export default function RequestPage() {
         </p>
       </div>
 
-      <EventRequestForm menus={menus} experienceTypes={experienceTypes} initialValues={initialValues} submissionKey={submissionKey} />
+      <EventRequestForm menus={menus} experienceTypes={experienceTypes} initialValues={initialValues} submissionKey={submissionKey} configuredPricesOnly={configuredPricesOnly} />
     </Container>
   );
 }

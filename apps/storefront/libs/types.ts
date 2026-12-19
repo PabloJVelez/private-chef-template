@@ -1,3 +1,4 @@
+import type { ChefConfig } from '@libs/config/chef/chef-config';
 import { BaseAddress, StoreDTO } from '@medusajs/types';
 import { BasePaymentSession } from '@medusajs/types/dist/http/payment/common';
 import { PaymentMethod as StripePaymentMethod } from '@stripe/stripe-js';
@@ -22,6 +23,8 @@ export interface SiteDetailsRootData {
   /** `branded`: this deployment set its own name (CHEF_DISPLAY_NAME), shown in place of the demo chef's. */
   store: StoreDTO & { branded?: boolean };
   settings: SiteSettings;
+  /** Set on a chef's Worker: this store's own content (see libs/config/chef/chef-profile.ts). */
+  chef?: ChefConfig;
   headerNavigationItems: NavigationCollection;
   footerNavigationItems: NavigationCollection;
 }

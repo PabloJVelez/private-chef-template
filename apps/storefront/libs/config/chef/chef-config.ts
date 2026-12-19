@@ -12,6 +12,8 @@ export interface ChefConfig {
   name: string;
   displayName: string; // e.g., "Chef [Name]"
   tagline: string;
+  location?: string;
+  serviceArea?: string;
 
   // Biography
   bio: {
