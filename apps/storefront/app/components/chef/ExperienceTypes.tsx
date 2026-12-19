@@ -28,6 +28,8 @@ interface ExperienceType {
   icon: string;
   idealFor: string;
   duration: string;
+  /** The chef's own choice (`is_featured`) */
+  featured: boolean;
 }
 
 const DEFAULT_IMAGE = '/assets/images/plated_dinner.jpg';
@@ -54,7 +56,7 @@ const ExperienceCard: FC<ExperienceCardProps> = ({ experience, className, featur
       {featured && (
         <div className="absolute -top-3 left-1/2 transform -translate-x-1/2">
           <span className="bg-accent-500 text-white px-3 py-1 rounded-full text-sm font-medium">
-            Most Popular
+            Featured
           </span>
         </div>
       )}
@@ -159,7 +161,7 @@ const ExperienceAccordionItem: FC<ExperienceAccordionItemProps> = ({
       {featured && (
         <div className="absolute top-2 right-4 z-10">
           <span className="bg-accent-600 text-white px-3 py-1.5 rounded-full text-xs font-semibold shadow-md">
-            Most Popular
+            Featured
           </span>
         </div>
       )}
@@ -276,6 +278,7 @@ function mapApiToLocal(apiTypes: StoreExperienceTypeDTO[]): ExperienceType[] {
       icon: t.image_url || DEFAULT_IMAGE,
       idealFor: t.ideal_for ?? '',
       duration: experienceDuration(t),
+      featured: t.is_featured,
     };
     });
 }
@@ -312,7 +315,7 @@ export const ExperienceTypes: FC<ExperienceTypesProps> = ({
           <ExperienceCard 
             key={experience.id} 
             experience={experience}
-            featured={index === 1}
+            featured={experience.featured}
           />
         ))}
       </div>
@@ -328,7 +331,7 @@ export const ExperienceTypes: FC<ExperienceTypesProps> = ({
             <ExperienceAccordionItem
               key={experience.id}
               experience={experience}
-              featured={index === 1}
+              featured={experience.featured}
             />
           ))}
         </Accordion.Root>

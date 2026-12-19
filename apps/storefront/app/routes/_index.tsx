@@ -43,7 +43,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
         updated_at: m.updated_at ? new Date(m.updated_at).toISOString() : null,
         // Include courses with dishes for MenuListItem component
         courses: Array.isArray(m.courses)
-          ? m.courses.slice(0, 2).map((c: any) => ({
+          ? m.courses.map((c: any) => ({
               id: String(c.id),
               name: String(c.name),
               dishes: Array.isArray(c.dishes)

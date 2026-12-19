@@ -17,7 +17,7 @@ export interface StoreChefProfile {
 
 /** Pictures of food or a kitchen, no person: used when a chef has not supplied their own. */
 const DEFAULT_IMAGES = {
-  portrait: '/assets/images/chef_experience.jpg',
+  portrait: '/assets/images/plated_dinner.jpg',
   hero: '/assets/images/chef_scallops_home.jpg',
   heroAlt: 'A plated dish',
 };

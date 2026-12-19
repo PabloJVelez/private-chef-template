@@ -83,6 +83,7 @@ export async function POST(
 
     // The chef's own prices only. Nothing configured is "price to agree", stored as a $0 total (see the storefront's
     // copy). A lookup that fails is an error, never a $0 total: the request is refused and nothing is written.
+    // (Without a menu or an experience the request itself is refused below.)
     if (menuId && experienceTypeId) {
       const menuModuleService = req.scope.resolve(MENU_MODULE) as any
       const [menu] = await menuModuleService.listMenus({ id: menuId, status: { $in: STOREFRONT_VISIBLE_MENU_STATUSES } }, { take: 1 })
@@ -92,11 +93,6 @@ export async function POST(
       }
       const [price] = await menuModuleService.listMenuExperiencePrices({ menu_id: menuId, experience_type_id: experienceTypeId })
       pricePerPerson = priceFromCents(price?.price_per_person)
-    } else if (experienceTypeId) {
-      // no menu chosen: the experience's own price, when it has one
-      const experienceTypeSvc = req.scope.resolve(EXPERIENCE_TYPE_MODULE) as ExperienceTypeModuleService
-      const experienceType = await experienceTypeSvc.retrieveExperienceType(experienceTypeId)
-      pricePerPerson = priceFromCents(experienceType.price_per_unit)
     }
 
     const totalPrice = pricePerPerson * validatedData.partySize
