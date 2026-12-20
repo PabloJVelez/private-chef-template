@@ -1,6 +1,7 @@
 import { MedusaError } from '@medusajs/framework/utils';
 import { MENU_MODULE } from '../modules/menu';
 import { STOREFRONT_VISIBLE_MENU_STATUSES } from '../modules/menu/constants';
+import { partySizeLimits } from '../lib/party-size';
 import { availableSlots, requireSlot } from '../lib/availability/query';
 import { createStep, createWorkflow, StepResponse, WorkflowResponse } from '@medusajs/framework/workflows-sdk';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
@@ -8,6 +9,7 @@ import { replayOrConflict } from '../modules/chef-event/service';
 import type { SubmissionCandidate } from '../modules/chef-event/submission';
 
 export const MENU_OPTION_UNAVAILABLE = 'menu_option_unavailable';
+export const PARTY_SIZE_UNAVAILABLE = 'party_size_unavailable';
 
 type CreateChefEventWorkflowInput = {
   slotStart?: string;
@@ -27,10 +29,14 @@ type CreateChefEventWorkflowInput = {
   notes?: string;
   attribution?: Record<string, unknown> | null;
   depositPaid?: boolean;
+  /** Required by Admin, not supplied by the public store. Compare only, never persist as input. */
+  expectedPricePerPerson?: number;
   specialRequirements?: string;
   estimatedDuration?: number;
   /** The storefront's key for this submission: one request per key (modules/chef-event/submission.ts). */
   submission_key?: string | null;
+  /** Entered by the chef in Admin: nobody has to be told about it, so no delivery is recorded. */
+  withoutNotifications?: boolean;
 };
 
 /** What the customer submitted, for comparing a copy of the submission with the stored request. */
@@ -40,6 +46,8 @@ function candidateOf(input: CreateChefEventWorkflowInput, start?: string): Submi
     exactStart: Boolean(start ?? input.slotStart),
     requestedTime: input.requestedTime,
     partySize: input.partySize,
+    depositPaid: input.depositPaid ?? false,
+    expectedPricePerPerson: input.expectedPricePerPerson,
     experience_type_id: input.experience_type_id,
     templateProductId: input.templateProductId,
     locationType: input.locationType,
@@ -53,13 +61,15 @@ function candidateOf(input: CreateChefEventWorkflowInput, start?: string): Submi
   };
 }
 
+const invalid = (message: string) => new MedusaError(MedusaError.Types.INVALID_DATA, message);
+
 const createChefEventStep = createStep(
   'create-chef-event-step',
   async (input: CreateChefEventWorkflowInput, { container }: { container: any }) => {
     const chefEventModuleService = container.resolve(CHEF_EVENT_MODULE);
 
-    if (input.status !== 'pending') throw new Error('Create a pending request, then use Accept to confirm it.');
-    if (!input.experience_type_id) throw new Error('Select an experience before submitting.');
+    if (input.status !== 'pending') throw invalid('Only a pending request can be created.');
+    if (!input.experience_type_id) throw invalid('Select an experience before submitting.');
     // A copy of a submission that already created its request gets that request back, even if its slot has
     // since been taken (by that very request)
     if (input.submission_key) {
@@ -67,7 +77,7 @@ const createChefEventStep = createStep(
       if (existing) return new StepResponse({ chefEvent: replayOrConflict(existing, candidateOf(input)), replayed: true });
     }
     // A retry returns the original receipt above. Only new submissions use today's menu and price policy.
-    if (!input.templateProductId) throw new Error('Select a menu before submitting.');
+    if (!input.templateProductId) throw invalid('Select a menu before submitting.');
     const menus = container.resolve(MENU_MODULE);
     const [menu] = await menus.listMenus(
       { id: input.templateProductId, status: { $in: STOREFRONT_VISIBLE_MENU_STATUSES } },
@@ -81,7 +91,12 @@ const createChefEventStep = createStep(
       experience_type_id: input.experience_type_id,
     });
     const cents = Number(price?.price_per_person ?? 0);
-    if (!Number.isFinite(cents) || cents < 0) throw new Error('The configured price could not be read');
+    if (!Number.isSafeInteger(cents) || cents < 0) throw new Error('The configured price could not be read');
+    // Replays have already returned above. Never silently replace a reviewed rate, including
+    // a switch between an explicit quote and a fixed price, on a new Admin submission.
+    if (input.expectedPricePerPerson !== undefined && input.expectedPricePerPerson !== cents) {
+      throw new MedusaError(MedusaError.Types.CONFLICT, 'The menu price changed. Review the updated total before submitting again.');
+    }
     if (cents === 0 && menu.allow_tbd_pricing !== true) {
       throw new MedusaError(
         MedusaError.Types.INVALID_DATA,
@@ -95,7 +110,7 @@ const createChefEventStep = createStep(
       const candidates = (
         await availableSlots(container, input.requestedDate.slice(0, 10), input.experience_type_id)
       ).slots.filter((s) => s.time === input.requestedTime);
-      if (candidates.length !== 1) throw new Error('Select an unambiguous available arrival time before submitting.');
+      if (candidates.length !== 1) throw invalid('Select an available arrival time before submitting.');
       canonicalStart = candidates[0].start;
     }
     const { slot, timezone, experience } = await requireSlot(
@@ -104,8 +119,13 @@ const createChefEventStep = createStep(
       input.experience_type_id,
       canonicalStart,
     );
-    if (input.requestedTime !== slot.time) throw new Error('Arrival time does not match the selected slot.');
-    const { slotStart, ...eventInput } = input;
+    if (input.requestedTime !== slot.time) throw invalid('Arrival time does not match the selected slot.');
+    const { min, max, message } = partySizeLimits(experience);
+    if (!Number.isInteger(input.partySize) || input.partySize < min || input.partySize > max) {
+      throw new MedusaError(MedusaError.Types.INVALID_DATA, message, PARTY_SIZE_UNAVAILABLE);
+    }
+    const { slotStart, withoutNotifications, expectedPricePerPerson, ...eventInput } = input;
+    const notify = !withoutNotifications;
     const data = {
       ...eventInput,
       requestedDate: new Date(slot.start),
@@ -118,10 +138,11 @@ const createChefEventStep = createStep(
       const submitted = await chefEventModuleService.createChefEventSubmission(
         { ...data, submission_key: input.submission_key },
         candidateOf(input, slot.start),
+        notify,
       );
       return new StepResponse(submitted);
     }
-    const chefEvent = await chefEventModuleService.createChefEventRequest(data);
+    const chefEvent = await chefEventModuleService.createChefEventRequest(data, notify);
 
     return new StepResponse({ chefEvent, replayed: false });
   },
@@ -132,7 +153,7 @@ export const createChefEventWorkflow = createWorkflow(
   function (input: CreateChefEventWorkflowInput) {
     // The request and its notifications are recorded together inside the step (createChefEventRequest), so a
     // crash after the write cannot lose them and a failure before it leaves neither. A copy of a submission
-    // (replayed) records nothing.
+    // (replayed) records nothing, and neither does a request the chef enters in Admin.
     const { chefEvent, replayed } = createChefEventStep(input);
 
     return new WorkflowResponse({

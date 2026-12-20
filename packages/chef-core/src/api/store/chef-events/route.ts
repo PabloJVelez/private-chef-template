@@ -1,6 +1,6 @@
 import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { z } from "@medusajs/framework/zod"
-import { createChefEventWorkflow, MENU_OPTION_UNAVAILABLE } from "../../../workflows/create-chef-event"
+import { createChefEventWorkflow, MENU_OPTION_UNAVAILABLE, PARTY_SIZE_UNAVAILABLE } from "../../../workflows/create-chef-event"
 import { EXPERIENCE_TYPE_MODULE } from "../../../modules/experience-type"
 import type ExperienceTypeModuleService from "../../../modules/experience-type/service"
 import { chefEventReceipt, SUBMISSION_KEY } from "../../../modules/chef-event/submission"
@@ -28,7 +28,7 @@ const createStoreChefEventSchema = z.object({
   slotStart: z.string().datetime(),
   requestedDate: z.string().min(1, "Requested date is required"),
   requestedTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "Invalid time format"),
-  partySize: z.number().min(2, "Minimum party size is 2").max(50, "Maximum party size is 50"),
+  partySize: z.number().int().min(2, "Minimum party size is 2").max(50, "Maximum party size is 50"),
   eventType: z.string().min(1, "Event type is required"),
   experience_type_id: z.string().optional(),
   templateProductId: z.string().optional(),
@@ -95,8 +95,9 @@ export async function POST(
       return
     }
 
-    if ((error as { code?: string } | null)?.code === MENU_OPTION_UNAVAILABLE) {
-      res.status(400).json({ type: MedusaError.Types.INVALID_DATA, code: MENU_OPTION_UNAVAILABLE, message: (error as Error).message })
+    const code = (error as { code?: string } | null)?.code
+    if (code === MENU_OPTION_UNAVAILABLE || code === PARTY_SIZE_UNAVAILABLE) {
+      res.status(400).json({ type: MedusaError.Types.INVALID_DATA, code, message: (error as Error).message })
       return
     }
 

@@ -1,8 +1,8 @@
 # @pabs/chef-core
 
 The private-chef domain as a Medusa plugin, for CF-Medusa (`cf-medusa/apps/chef-api`): the single home of the chef
-functionality that is ported. It holds **pending requests** (storefront), the **menu and experience editors**, and a
-**read-only calendar and request details** in Admin. Cloudflare Workers with one SQLite Durable Object
+functionality that is ported. It holds **pending requests** (from the storefront, and created in Admin), the **menu,
+experience and availability editors**, and the **calendar and read-only request details** in Admin. Cloudflare Workers with one SQLite Durable Object
 per chef is the only runtime it is released for. `apps/medusa` is unchanged and does not use this package.
 
 Build: `../../node_modules/.bin/medusa plugin:build` (after `yarn workspaces focus medusa-root @pabs/chef-core`).
@@ -18,14 +18,17 @@ It builds against this repository's Medusa 2.22.6; CF-Medusa bundles it with its
 | `lib/availability/{query,slots,policy-error}.ts` | Copied unchanged |
 | `lib/availability/google-busy.ts` | **Stub**: same exports, no Google API |
 | `lib/chef-workspace/{query,private-event,contracts}.ts`, `lib/chef-event-*.ts`, `lib/acceptance-messages.ts` | Copied (smallest pieces the copied services import) |
-| `links/product-menu.ts`, `workflows/create-chef-event.ts` | Copied unchanged |
+| `links/product-menu.ts` | Copied unchanged |
+| `workflows/create-chef-event.ts` | Copied; prices from the menu, submission keys, requests without notifications (below) |
 | `api/store/{menus,experience-types,availability}/**` | Copied (GET only, as in the template) |
 | `api/store/chef-events/route.ts` | Copied (POST only). `[id]/route.ts` and `[id]/initialize-cart` are not included |
-| `api/admin/chef-events/**`, `api/admin/chef-workspace/{calendar,requests}` | Copied, **GET only**: no event write route is registered |
+| `api/admin/chef-workspace/{calendar,requests}`, `api/admin/chef-events/[id]` | Copied, **GET only**: no route changes an existing event |
+| `api/admin/chef-events` | GET copied. POST creates a **pending** request only (below) |
+| `api/admin/availability/**`, `workflows/save-availability.ts`, `lib/availability/initial-notice.ts` | Copied |
 | `api/admin/{menus,experience-types}/**`, `workflows/*menu*`, `workflows/delete-experience-type.ts` | Copied; saves and deletions changed (below) |
 | `api/admin/chef-workspace/storefront` | **New**: the store's storefront origin, to preview `/assets/...` images |
 | `api/middlewares.ts` | **New**: Medusa's `/admin/workflows-executions/:id/run` refuses the event-writing workflow |
-| `admin/**` | The template's navigation, landing page, login, order list, Menus, Experiences and Chef Events (below) |
+| `admin/**` | The template's navigation, landing page, login, order list, Menus, Experiences, Chef Events and Settings > Availability (below) |
 | `lib/admin-vite.ts` | **New**: adds `src/admin` and its dashboard overrides to an app's dashboard build |
 
 ## Changes from the template, and why
@@ -34,7 +37,8 @@ Each is a SQLite incompatibility shown by a failing run first (evidence in the p
 module, and behaving the same on Postgres. Recheck when CF-Medusa's SQL translation (`pg-sql.ts`) changes.
 
 1. `modules/availability/service.ts` `saveSchedule`: `updated_at = now()` became a bound ISO timestamp.
-   CF-Medusa's SQLite runtime has no `now()` ("no such function: now").
+   CF-Medusa's SQLite runtime has no `now()` ("no such function: now"). The saved row is read back through the module:
+   `returning *` gives the JSON columns as text on SQLite, which broke the settings page after a save.
 2. `modules/scheduling/service.ts` `overlapping_`: `set local statement_timeout = '5s'` runs only when the manager is
    Postgres ("near \"set\": syntax error" on SQLite, where a single-threaded Durable Object has no equivalent).
 
@@ -51,7 +55,7 @@ write (raw SQL with `for update`, Postgres exclusion constraints).
 not used: it has no dashboard overrides, and the dashboard would not load its stylesheet. The pages use the
 dashboard's copies of React, the router, the query client and `@medusajs/ui`.
 
-Left out, with what they belong to: creating, editing, accepting, rejecting and receipts of events, customized event
+Left out, with what they belong to: editing, accepting, rejecting and receipts of events, customized event
 menus, Google Calendar status and cancellation review, the order page's payout breakdown, Social Gallery, Sous Chef.
 
 Keep the template’s UI and behavior unless a deviation is explicitly approved. As in the template, open a
@@ -60,6 +64,12 @@ request directly from Month, Day or Agenda. The `GET /admin/chef-workspace/reque
 Differences from the template's screens:
 
 - **Request details** show the template form's tabs and fields as recorded, with nothing to submit.
+- **Availability**: the Google Calendar panel says Unavailable and has nothing to connect, and a first schedule is saved
+  as `internal_only`. The rest of the page is the template's.
+- **Create Chef Event** is the template's form with what the server decides shown and not entered: Total Price (from the
+  menu) and Duration (from the experience) are read-only. The offered arrival times are listed under the date. Only
+  active menus and catalog experiences can be chosen, because the server refuses the others ("workflow only" types, "No
+  template"). Additional Charges is left out: the template's create route discarded them. A refusal shows its reason.
 - **Calendar**: without a date in the URL the template made a new date at each render, which loops on the dashboard's
   React 19. The date is now taken once.
 
@@ -74,6 +84,21 @@ Differences in what a save does:
   requests or menu prices refer to, and a menu that requests were made for. An unused experience is soft-deleted.
   The check and the deletion are separate steps: it is not a database constraint.
 - Searches take `%`, `_` and `\` literally.
+
+## Requests created in Admin
+
+`POST /admin/chef-events` runs the storefront's workflow, so the slot, menu, experience and price rules are the same code.
+
+- `status` can only be `pending` (the template's route accepted all four). The workflow refuses others too, and
+  Medusa's run-a-workflow route refuses the workflow itself.
+- Admin must send `expectedPricePerPerson` in cents (0 only for an explicitly allowed quote). The workflow derives
+  the actual price, duration and event name. A changed rate returns 409 before saving. Review the refreshed price
+  and submit again. A missing or failed price lookup cannot be treated as a quote.
+- Both entry paths require whole guest counts within 2 to 50 and the experience's own inclusive limits.
+- Nothing is reserved or charged. `depositPaid` only records a payment made elsewhere. No notification is queued
+  for Admin creation in this phase (`withoutNotifications`).
+- An identical retry with the same submission key returns the original receipt even if the menu price has since
+  changed. A different reviewed rate or deposit flag under a saved key conflicts instead of silently ignoring edits.
 
 ## Submission keys (one request per storefront submission)
 

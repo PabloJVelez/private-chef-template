@@ -120,7 +120,8 @@ export const createChefEventRequest = async (
         throw error;
       }
 
-      if (response.status === 400 && responseData.code === 'menu_option_unavailable') {
+      if (response.status === 400 &&
+          (responseData.code === 'menu_option_unavailable' || responseData.code === 'party_size_unavailable')) {
         throw new ChefEventSelectionError(responseData.message);
       }
       if (response.status === 409) throw new ChefEventSubmissionConflictError(responseData.message || 'Submission conflict');

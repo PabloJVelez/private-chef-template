@@ -20,7 +20,7 @@ export const eventRequestSchema = z.object({
   slotValidated: z.boolean().optional(),
 
   // Step 4: Party Size
-  partySize: z.coerce.number().min(2, 'Minimum 2 guests required').max(50, 'Maximum 50 guests allowed'),
+  partySize: z.coerce.number().int('Enter a whole number of guests').min(2, 'Minimum 2 guests required').max(50, 'Maximum 50 guests allowed'),
 
   // Step 5: Location (now only customer location)
   locationAddress: formString.min(10, 'Please provide a complete address').max(500, 'Address is too long'),
