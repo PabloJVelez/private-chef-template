@@ -297,7 +297,7 @@ export const ChefEventForm = ({ onSubmit, isLoading = false, onCancel }: ChefEve
               <Text size="small" className="text-ui-fg-subtle">
                 {emailEnabled === false
                   ? "Email is off for this store."
-                  : "Says the request was received. It does not confirm the booking, reserve the time or ask for payment."}
+                  : "Acknowledges receipt only. Notes and Special Requirements stay private. No booking is confirmed, time reserved or payment requested."}
               </Text>
             </div>
           </div>

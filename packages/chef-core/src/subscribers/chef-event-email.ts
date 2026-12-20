@@ -14,11 +14,6 @@ export default async function chefEventEmailHandler({
   container,
 }: SubscriberArgs<RequestEmail & { chefEventId: string }>) {
   const notifications = container.resolve(Modules.NOTIFICATION) as any;
-  const settings = chefEmailSettings(container as any);
-  if (!settings) {
-    container.resolve('logger').warn(`Email is off: the ${data.kind} email of request ${data.chefEventId} was not sent`);
-    return;
-  }
   const [request] = await (container.resolve('chefEventModuleService') as any).listChefEvents({ id: data.chefEventId }, { take: 1 });
   // removed before its emails left: there is nothing to tell anyone
   if (!request) return;
@@ -30,6 +25,13 @@ export default async function chefEventEmailHandler({
   if (existing?.status === NotificationStatus.PENDING) {
     await notifications.updateNotifications({ id: existing.id, status: NotificationStatus.FAILURE });
   }
+  const settings = chefEmailSettings(container as any);
+  if (!settings) {
+    // An operator stopped sending after this message was queued. A return would record a delivery
+    // receipt; an ordinary error could send it later. Stop this one job, not the other recipients.
+    throw Object.assign(new Error('Email is off: stopped delivery of a queued request email'), { name: 'UnrecoverableError' });
+  }
+
   const message = existing
     ? {
         to: existing.to,
@@ -40,6 +42,10 @@ export default async function chefEventEmailHandler({
         idempotency_key: existing.idempotency_key,
       }
     : await composeRequestEmail(container as any, settings, request, data);
+  // Apply this to stored retries too. Admin opt-in permits an acknowledgment, not the chef's free text.
+  if (data.kind === 'guest' && data.guestSubmitted !== true) {
+    message.data = { ...message.data, booking: { ...message.data.booking, notes: '', special_requirements: '' } };
+  }
   await notifications.createNotifications(message);
 }
 

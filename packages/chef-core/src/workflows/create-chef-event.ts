@@ -78,7 +78,7 @@ function emailsFor(container: any, input: CreateChefEventWorkflowInput): Request
   }
   if (!settings) return [];
   if (!settings.recipients.length) container.resolve('logger').warn('No address is configured to hear about new requests');
-  return [guest, ...settings.recipients.map((to): RequestEmail => ({ kind: 'chef', to }))];
+  return [{ ...guest, guestSubmitted: true }, ...settings.recipients.map((to): RequestEmail => ({ kind: 'chef', to }))];
 }
 
 const invalid = (message: string) => new MedusaError(MedusaError.Types.INVALID_DATA, message);

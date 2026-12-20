@@ -102,7 +102,9 @@ Differences in what a save does:
 - Nothing is reserved or charged. `depositPaid` only records a payment made elsewhere. The chef and the calendar
   are not told about it (`withoutNotifications`).
 - `acknowledgeGuest` (the form's checkbox, off by default) emails the guest an acknowledgment, and nothing else. It is
-  refused while the store's email is off.
+  refused while the store's email is off. Notes and Special Requirements stay on the Admin request, never in its
+  acknowledgment. Only a storefront submission can include the guest's own notes in a guest copy. The subscriber
+  applies this rule to stored retries as well; old deliveries with unknown origin default to private.
 - An identical retry with the same submission key returns the original receipt even if the menu price has since
   changed. A different reviewed rate, deposit flag or acknowledgment choice under a saved key conflicts instead of silently
   ignoring edits.
@@ -116,6 +118,9 @@ earlier requests.
 
 - **One event per email** (`chef-event.email-requested`), written in the request's own transaction. One recipient's
   failure is retried alone, and cannot lose the request. The template sent all of them in one handler.
+- **Operator stop.** If a queued email reaches the subscriber with delivery off, it fails without a delivery
+  receipt. The paired Worker recognizes BullMQ's `UnrecoverableError` name and keeps the failed event and reason.
+  Re-enabling does not restart that job. This is not a recall of mail the provider may already have accepted.
 - **The stored notification is the message.** A retry sends the same content under the same idempotency key. One left
   `pending` by a crash is sent again: Medusa skips those and would report success.
 - **Content** is what was stored: the menu and experience names, the arrival in the chef's time zone, the party, and the

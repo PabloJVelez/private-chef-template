@@ -1,5 +1,8 @@
 /** One email a new request sends: the guest's acknowledgment, or the alert to one of the chef's addresses. */
-export type RequestEmail = { kind: 'guest' | 'chef'; to: string };
+export type RequestEmail =
+  | { kind: 'chef'; to: string }
+  // Only the storefront sets this. Unknown origin (including already queued messages) is private.
+  | { kind: 'guest'; to: string; guestSubmitted?: true };
 
 /** One event per email, so each recipient is retried, and fails, alone (subscribers/chef-event-email.ts). */
 export const REQUEST_EMAIL_EVENT = 'chef-event.email-requested';
