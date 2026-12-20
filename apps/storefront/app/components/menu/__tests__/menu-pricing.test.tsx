@@ -1,6 +1,6 @@
 import { estimatePricePerPersonForRequest } from '@libs/constants/pricing';
 import { chefConfigFromProfile } from '@libs/config/chef/chef-profile';
-import { experienceStartingPrice, menuExperiencePrice, menuOffersExperience, menuStartingPrice, priceLabel } from '@libs/util/menu-pricing';
+import { experienceStartingPrice, menuExperiencePrice, menuOffersExperience, menuStartingPrice, priceLabel, requestableExperiences } from '@libs/util/menu-pricing';
 
 const row = (experience_type_id: string, price_per_person: number) => ({ experience_type_id, price_per_person }) as never;
 const menu = (...rows: never[]) => ({ menu_experience_prices: rows, allow_tbd_pricing: true });
@@ -25,6 +25,15 @@ describe('menu prices', () => {
     expect(menuExperiencePrice(limited, 'b').kind).toBe('unavailable');
     expect(priceLabel(menuStartingPrice(limited, offered('a', 'b', 'c')))).toBe('$125.00 per person');
     expect(priceLabel(experienceStartingPrice('c', [limited, menu(row('c', 5000))]))).toBe('$50.00 per person');
+  });
+
+  it('only advertises active experiences with a bookable menu, including intentional quotes', () => {
+    const types = [...offered('a', 'b'), { id: 'old', is_active: false }];
+    const dinner = { ...menu(row('a', 10000), row('b', 0)), allow_tbd_pricing: false };
+    expect(requestableExperiences(types, [dinner])).toEqual(offered('a'));
+    expect(requestableExperiences(types, [dinner, menu()])).toEqual(offered('a', 'b'));
+    expect(requestableExperiences(types, [])).toEqual([]);
+    expect(requestableExperiences(types, [{ allow_tbd_pricing: true }])).toEqual([]);
   });
 
   it('leaves out prices of experiences that are no longer offered', () => {

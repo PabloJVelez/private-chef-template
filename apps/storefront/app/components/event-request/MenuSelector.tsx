@@ -11,9 +11,11 @@ import { useScrollArrows } from '@app/hooks/useScrollArrows';
 import { MenuGridSkeleton } from '@app/components/menu/MenuGridSkeleton';
 import { Modal } from '@app/components/common/modals/Modal';
 import { isCustomMenuTemplate } from './menu-template';
+import { menuOffersExperience } from '@libs/util/menu-pricing';
 
 export interface MenuSelectorProps {
   menus: StoreMenuDTO[];
+  preferredExperienceId: string | null;
 }
 
 function sortMenusWithCustomFirst(menus: StoreMenuDTO[]): StoreMenuDTO[] {
@@ -141,19 +143,21 @@ const MenuCard: FC<MenuCardProps> = ({ menu, isSelected, onSelect, onPreview }) 
   );
 };
 
-export const MenuSelector: FC<MenuSelectorProps> = ({ menus }) => {
+export const MenuSelector: FC<MenuSelectorProps> = ({ menus, preferredExperienceId }) => {
   const { watch, setValue } = useFormContext<EventRequestFormData>();
   const selectedMenuId = watch('menuId');
   const [preview, setPreview] = useState<StoreMenuDTO | null>(null);
 
   const displayMenus = useMemo(() => sortMenusWithCustomFirst(menus ?? []), [menus]);
 
-  // Default selection: Custom first when seeded, else first menu
+  // An experience-only link should start on a compatible menu, without changing an explicit menu.
   useEffect(() => {
-    if (!selectedMenuId && displayMenus.length) {
-      setValue('menuId', displayMenus[0].id, { shouldValidate: true });
-    }
-  }, [displayMenus, selectedMenuId, setValue]);
+    if (selectedMenuId || !displayMenus.length) return;
+    const preferred = preferredExperienceId
+      ? displayMenus.find((menu) => menuOffersExperience(menu, preferredExperienceId))
+      : undefined;
+    setValue('menuId', (preferred ?? displayMenus[0]).id, { shouldValidate: true });
+  }, [displayMenus, preferredExperienceId, selectedMenuId, setValue]);
 
   const { scrollableDivRef, ...scrollArrowProps } = useScrollArrows({
     buffer: 100,

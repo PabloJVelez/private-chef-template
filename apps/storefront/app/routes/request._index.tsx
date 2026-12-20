@@ -52,7 +52,7 @@ function parseAttribution(value?: string) {
 export const loader = async (args: LoaderFunctionArgs) => {
   try {
     const [menusData, experienceTypesData] = await Promise.all([
-      fetchMenus(args.context, { limit: 20 }),
+      fetchMenus(args.context, { limit: 100 }),
       fetchExperienceTypes(args.context),
     ]);
     return {

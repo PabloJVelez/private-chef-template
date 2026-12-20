@@ -10,14 +10,14 @@ import { ChefHero } from '@app/components/chef/ChefHero';
 import { FeaturedMenus } from '@app/components/chef/FeaturedMenus';
 import { ExperienceTypes } from '@app/components/chef/ExperienceTypes';
 import { fetchMenus, type StoreMenuDTO } from '@libs/util/server/data/menus.server';
-import { fetchExperienceTypes } from '@libs/util/server/data/experience-types.server';
+import { fetchExperienceTypes, type StoreExperienceTypeDTO } from '@libs/util/server/data/experience-types.server';
 import { getMergedPageMeta } from '@libs/util/page';
 import { chefConfigFromMatches, useChefConfig } from '@app/hooks/useChefConfig';
-import { experienceStartingPrice, menuStartingPrice } from '@libs/util/menu-pricing';
+import { experienceStartingPrice, menuStartingPrice, requestableExperiences } from '@libs/util/menu-pricing';
 
 export const loader = async (args: LoaderFunctionArgs) => {
   let menus: any[] = [];
-  let experienceTypes: any[] = [];
+  let experienceTypes: StoreExperienceTypeDTO[] = [];
 
   try {
     const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Request timeout')), 10000));
@@ -29,9 +29,13 @@ export const loader = async (args: LoaderFunctionArgs) => {
       Promise.all([menusPromise, experienceTypesPromise]),
       timeoutPromise,
     ]) as [any, any];
-    const offered = etData?.failed ? null : (etData?.experience_types ?? []);
+    const offered: StoreExperienceTypeDTO[] | null = etData?.failed ? null : (etData?.experience_types ?? []);
+    const catalog: StoreMenuDTO[] = menusData?.menus ?? [];
     // prices cover every menu on offer, not only the three shown
-    experienceTypes = (offered ?? []).map((t: any) => ({ ...t, starting_price: experienceStartingPrice(t.id, menusData?.menus ?? null) }));
+    experienceTypes = requestableExperiences(offered ?? [], catalog).map((t) => ({
+      ...t,
+      starting_price: experienceStartingPrice(t.id, catalog),
+    }));
 
     // Trim to a safe, serializable snapshot to avoid circular/BigInt/etc.
     menus = (menusData?.menus ?? []).slice(0, 3).map((m: any) => {

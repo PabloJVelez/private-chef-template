@@ -27,6 +27,14 @@ export function menuOffersExperience(menu: MenuPricing, experienceTypeId: string
   return optionPrice(menu, experienceTypeId) !== undefined;
 }
 
+/** A request link is useful only if an active experience has at least one eligible menu. */
+export function requestableExperiences<T extends Pick<StoreExperienceTypeDTO, 'id' | 'is_active'>>(
+  types: T[],
+  menus: MenuPricing[],
+): T[] {
+  return types.filter((t) => t.is_active && menus.some((menu) => menuOffersExperience(menu, t.id)));
+}
+
 function summarize(options: (number | null | undefined)[]): PriceDisplay {
   const prices = options.filter((p): p is number | null => p !== undefined);
   if (!prices.length) return { kind: 'unavailable' };
