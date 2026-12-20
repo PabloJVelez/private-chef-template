@@ -1,15 +1,16 @@
 /**
- * The emails a new request sends: the guest's acknowledgment and one alert per address the chef's deployment lists.
- * Each is its own durable event, recorded with the request (modules/chef-event/service.ts), so each is retried on its
- * own (subscribers/chef-event-email.ts).
+ * The emails of a request: the guest's acknowledgment and one alert per address the chef's deployment lists when it is
+ * new, and the guest's notice when it is rejected. Each is its own durable event, recorded with the request's own
+ * write (modules/chef-event/service.ts), so each is retried on its own (subscribers/).
  */
 import { createHash } from 'node:crypto';
 import { Modules } from '@medusajs/framework/utils';
 import { EXPERIENCE_TYPE_MODULE } from '../modules/experience-type';
 import { MENU_MODULE } from '../modules/menu';
+import type { ChefEventRejectedEmailProps } from '../emails/chef-event-rejected';
 import type { ChefEventRequestedEmailProps } from '../emails/chef-event-requested';
 import { requestedStartInEventZone, resolveChefEventDisplayZone } from './chef-event-datetime-display';
-import { REQUEST_EMAIL_EVENT, type RequestEmail } from '../modules/chef-event/emails';
+import { REJECTION_EMAIL_EVENT, REQUEST_EMAIL_EVENT, type RequestEmail } from '../modules/chef-event/emails';
 import { CHEF_PROFILE_METADATA } from './provisioning/constants';
 import type { ChefProfile } from './provisioning/schema';
 
@@ -37,8 +38,9 @@ export function chefEmailSettings(container: Container): ChefEmailSettings | nul
  * One key per request, kind and recipient: every attempt at one email carries the same one. The address is hashed,
  * as keys are kept in logs.
  */
-export const requestEmailKey = (chefEventId: string, { kind, to }: RequestEmail) =>
-  `chef-event-requested/${chefEventId}/${kind}/${createHash('sha256').update(to.toLowerCase()).digest('hex').slice(0, 32)}`;
+const addressKey = (to: string) => createHash('sha256').update(to.toLowerCase()).digest('hex').slice(0, 32);
+export const requestEmailKey = (chefEventId: string, { kind, to }: RequestEmail) => `chef-event-requested/${chefEventId}/${kind}/${addressKey(to)}`;
+export const rejectionEmailKey = (chefEventId: string, to: string) => `chef-event-rejected/${chefEventId}/guest/${addressKey(to)}`;
 
 const usd = (value: number) => value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 const header = (value: string) => value.replace(/[\r\n"<>\\]+/g, ' ').trim();
@@ -48,42 +50,62 @@ const LOCATIONS: Record<string, string> = {
   chef_location: "at Chef's Location",
 };
 
-/** The notification for one of a stored request's emails. */
-export async function composeRequestEmail(container: Container, settings: ChefEmailSettings, request: Record<string, any>, email: RequestEmail) {
-  const [[store], [menu], [experience]] = await Promise.all([
-    container.resolve(Modules.STORE).listStores({}, { take: 1 }),
-    // the names on the request's own menu and experience, even if the chef removed them a moment later
-    container.resolve(MENU_MODULE).listMenus({ id: request.templateProductId }, { take: 1, withDeleted: true }),
-    container.resolve(EXPERIENCE_TYPE_MODULE).listExperienceTypes({ id: request.experience_type_id }, { take: 1, withDeleted: true }),
-  ]);
+/** What every email of this store says about itself. */
+async function storeBrand(container: Container) {
+  const [store] = await container.resolve(Modules.STORE).listStores({}, { take: 1 });
   const profile = store?.metadata?.[CHEF_PROFILE_METADATA] as ChefProfile | undefined;
-  const brand = {
+  return {
     name: profile?.display_name ?? store?.name ?? '',
     email: profile?.contact?.email ?? '',
     phone: profile?.contact?.phone ?? '',
     response_time: profile?.contact?.response_time ?? '',
   };
+}
+
+const eventTypeOf = async (container: Container, request: Record<string, any>): Promise<string> => {
+  // the name on the request's own experience, even if the chef removed it a moment later
+  const [experience] = await container.resolve(EXPERIENCE_TYPE_MODULE).listExperienceTypes({ id: request.experience_type_id }, { take: 1, withDeleted: true });
+  // requests from before the catalog store a type such as `plated_dinner`
+  return experience?.name ?? (/^[a-z]+(_[a-z]+)+$/.test(request.eventType) ? request.eventType.split('_').map((w: string) => w[0]!.toUpperCase() + w.slice(1)).join(' ') : request.eventType);
+};
+
+const customerOf = (request: Record<string, any>) => ({
+  first_name: request.firstName,
+  last_name: request.lastName,
+  email: request.email,
+  phone: request.phone || 'Not provided',
+});
+
+/** When and where, as the event's own time zone shows it. */
+const bookingOf = (request: Record<string, any>, eventType: string) => {
+  const start = requestedStartInEventZone(request).setLocale('en-US');
+  return {
+    date: start.toFormat('cccc, LLLL d, yyyy'),
+    time: `${start.toFormat('h:mm a ZZZZ')} (${resolveChefEventDisplayZone(request)})`,
+    event_type: eventType,
+    location_type: LOCATIONS[request.locationType] ?? request.locationType,
+    location_address: request.locationAddress || 'Not provided',
+    party_size: request.partySize,
+  };
+};
+
+/** The notification for one of a stored request's emails. */
+export async function composeRequestEmail(container: Container, settings: ChefEmailSettings, request: Record<string, any>, email: RequestEmail) {
+  const [brand, eventType, [menu]] = await Promise.all([
+    storeBrand(container),
+    eventTypeOf(container, request),
+    container.resolve(MENU_MODULE).listMenus({ id: request.templateProductId }, { take: 1, withDeleted: true }),
+  ]);
 
   const start = requestedStartInEventZone(request).setLocale('en-US');
   const total = Number(request.totalPrice);
-  const eventType = experience?.name ?? request.eventType;
   const guest = email.kind === 'guest';
   const props: ChefEventRequestedEmailProps = {
     emailType: guest ? 'customer_confirmation' : 'chef_notification',
-    customer: {
-      first_name: request.firstName,
-      last_name: request.lastName,
-      email: request.email,
-      phone: request.phone || 'Not provided',
-    },
+    customer: customerOf(request),
     booking: {
-      date: start.toFormat('cccc, LLLL d, yyyy'),
-      time: `${start.toFormat('h:mm a ZZZZ')} (${resolveChefEventDisplayZone(request)})`,
+      ...bookingOf(request, eventType),
       menu: menu?.name ?? 'Not available',
-      event_type: eventType,
-      location_type: LOCATIONS[request.locationType] ?? request.locationType,
-      location_address: request.locationAddress || 'Not provided',
-      party_size: request.partySize,
       notes: request.notes ?? '',
       special_requirements: request.specialRequirements ?? '',
     },
@@ -111,5 +133,34 @@ export async function composeRequestEmail(container: Container, settings: ChefEm
     resource_type: 'chef_event',
     resource_id: request.id,
     idempotency_key: requestEmailKey(request.id, email),
+  };
+}
+
+/**
+ * The notification that tells the guest their request was rejected, and why. Built from named fields: the chef's private
+ * notes, the request's Notes and its Special Requirements are never passed to it.
+ */
+export async function composeRejectionEmail(container: Container, settings: ChefEmailSettings, request: Record<string, any>, to: string) {
+  const [{ response_time: _, ...brand }, eventType] = await Promise.all([storeBrand(container), eventTypeOf(container, request)]);
+  const rejected = new Date(request.updated_at);
+  const props: ChefEventRejectedEmailProps = {
+    customer: customerOf(request),
+    booking: bookingOf(request, eventType),
+    rejection: { reason: request.rejectionReason },
+    requestReference: request.id.slice(-8).toUpperCase(),
+    rejectionDate: rejected.toLocaleDateString('en-US', { dateStyle: 'medium', timeZone: resolveChefEventDisplayZone(request) }),
+    brand,
+    year: rejected.getFullYear(),
+  };
+  return {
+    to,
+    from: `"${header(brand.name)}" <${settings.from}>`,
+    channel: 'email',
+    template: 'chef-event-rejected',
+    data: { ...props, subject: header(`Update on your request: ${eventType}`), ...(brand.email ? { reply_to: brand.email } : {}) },
+    trigger_type: REJECTION_EMAIL_EVENT,
+    resource_type: 'chef_event',
+    resource_id: request.id,
+    idempotency_key: rejectionEmailKey(request.id, to),
   };
 }

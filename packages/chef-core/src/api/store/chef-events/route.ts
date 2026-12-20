@@ -3,7 +3,7 @@ import { z } from "@medusajs/framework/zod"
 import { createChefEventWorkflow, MENU_OPTION_UNAVAILABLE, PARTY_SIZE_UNAVAILABLE } from "../../../workflows/create-chef-event"
 import { EXPERIENCE_TYPE_MODULE } from "../../../modules/experience-type"
 import type ExperienceTypeModuleService from "../../../modules/experience-type/service"
-import { chefEventReceipt, SUBMISSION_KEY } from "../../../modules/chef-event/submission"
+import { chefEventReceipt, REQUEST_UPDATED_SINCE, SUBMISSION_KEY } from "../../../modules/chef-event/submission"
 import { MedusaError } from "@medusajs/framework/utils"
 
 const attributionTouchSchema = z.object({
@@ -91,7 +91,8 @@ export async function POST(
 
     // a step's error reaches here as the workflow engine rethrows it (possibly serialized): matched by its type
     if ((error as { type?: string } | null)?.type === MedusaError.Types.CONFLICT) {
-      res.status(409).json({ type: MedusaError.Types.CONFLICT, message: (error as Error).message })
+      const { code } = error as { code?: string }
+      res.status(409).json({ type: MedusaError.Types.CONFLICT, ...(code === REQUEST_UPDATED_SINCE ? { code } : {}), message: (error as Error).message })
       return
     }
 

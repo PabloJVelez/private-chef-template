@@ -5,8 +5,14 @@ import {
   type MedusaResponse,
 } from '@medusajs/framework/http';
 
-/** Workflows that write a chef event. Their only callers are the storefront's and Admin's request routes. */
-const EVENT_WRITING_WORKFLOWS = ['create-chef-event-workflow'];
+/** Workflows that write a chef event. Their only callers are the storefront's and Admin's chef-event routes. */
+const EVENT_WRITING_WORKFLOWS = [
+  'create-chef-event-workflow',
+  'update-chef-event-workflow',
+  'reject-chef-event-workflow',
+  'cancel-chef-event-workflow',
+  'edit-pending-event-schedule',
+];
 
 export default defineMiddlewares({
   routes: [
@@ -18,7 +24,7 @@ export default defineMiddlewares({
       middlewares: [
         (req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) => {
           if (!EVENT_WRITING_WORKFLOWS.includes(req.params.workflow_id)) return next();
-          res.status(403).json({ type: 'not_allowed', message: 'Create event requests with POST /admin/chef-events.' });
+          res.status(403).json({ type: 'not_allowed', message: 'Use the /admin/chef-events routes for event requests.' });
         },
       ],
     },

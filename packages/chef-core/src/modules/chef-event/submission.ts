@@ -10,6 +10,9 @@ import { guestAcknowledgmentQueued } from './emails';
 /** A key the storefront generates per form (a UUID); anything else is refused by the route. */
 export const SUBMISSION_KEY = /^[A-Za-z0-9_-]{16,128}$/;
 
+/** The conflict's code when the request was received and the chef changed it since: submitting again would duplicate it. */
+export const REQUEST_UPDATED_SINCE = 'request_updated_since';
+
 /** The fields a customer submits that a copy of the same submission repeats exactly. */
 export type SubmissionCandidate = {
   /** The arrival slot's start (ISO) when the storefront sent one; otherwise the requested date (YYYY-MM-DD). */

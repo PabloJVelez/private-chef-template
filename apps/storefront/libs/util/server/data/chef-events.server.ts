@@ -66,6 +66,10 @@ export class ChefEventSelectionError extends Error {}
 /** The submission key was already used for a different request (the API's 409). */
 export class ChefEventSubmissionConflictError extends Error {
   override name = 'ChefEventSubmissionConflictError';
+  /** The request was received and the chef changed it since: another submission would duplicate it. */
+  constructor(message: string, readonly updatedSince = false) {
+    super(message);
+  }
 }
 
 export interface StoreChefEventResponse {
@@ -124,7 +128,9 @@ export const createChefEventRequest = async (
           (responseData.code === 'menu_option_unavailable' || responseData.code === 'party_size_unavailable')) {
         throw new ChefEventSelectionError(responseData.message);
       }
-      if (response.status === 409) throw new ChefEventSubmissionConflictError(responseData.message || 'Submission conflict');
+      if (response.status === 409) {
+        throw new ChefEventSubmissionConflictError(responseData.message || 'Submission conflict', responseData.code === 'request_updated_since');
+      }
 
       // Handle other errors
       throw new Error(responseData.message || `HTTP ${response.status}: ${response.statusText}`);

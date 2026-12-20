@@ -1,6 +1,9 @@
 import { defineRouteConfig } from "@medusajs/admin-sdk"
-import { Badge, Container, Heading } from "@medusajs/ui"
+import { useState } from "react"
+import { Badge, Button, Container, Heading } from "@medusajs/ui"
 import { useParams, type UIMatch } from "react-router-dom"
+import { ChefEventEditForm } from "../components/chef-event-edit-form"
+import { EndEventModal } from "../components/end-event-modal"
 import { ChefEventDetails } from "../components/chef-event-details"
 import { MenuDetails } from "../components/menu-details"
 import { AttributionDetails } from "../components/attribution-details"
@@ -24,12 +27,13 @@ const ChefEventDetailBreadcrumb = (props: UIMatch<unknown>) => {
 }
 
 /**
- * The template's event page without its commands (accept, reject, edit, send receipt, customize or revert the menu,
- * resend email): their routes are not registered in chef-core, so nothing here could perform them.
+ * The template's event page. A pending request can be edited, rescheduled, rejected and cancelled; any other is shown as
+ * recorded. Accepting, receipts, customizing the menu and resending email belong to later phases: no route does them.
  */
 const ChefEventDetailPage = () => {
   const { id } = useParams<{ id: string }>()
   const { data: chefEvent, isLoading } = useAdminRetrieveChefEvent(id!)
+  const [ending, setEnding] = useState<"reject" | "cancel" | null>(null)
 
   if (isLoading) {
     return (
@@ -47,19 +51,34 @@ const ChefEventDetailPage = () => {
     )
   }
 
+  const isPending = chefEvent.status === "pending"
+  const Body = isPending ? ChefEventEditForm : ChefEventDetails
   return (
     <Container className="divide-y p-0">
-      <div className="flex items-center justify-between px-6 py-4">
-        <Heading level="h1">
-          Chef Event - {chefEventDisplayName(chefEvent)}
-        </Heading>
-        <Badge color={STATUS_COLORS[chefEvent.status]}>
-          {statusOptions.find((option) => option.value === chefEvent.status)?.label ?? chefEvent.status}
-        </Badge>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
+        <div className="flex items-center gap-3">
+          <Heading level="h1">
+            Chef Event - {chefEventDisplayName(chefEvent)}
+          </Heading>
+          <Badge color={STATUS_COLORS[chefEvent.status]}>
+            {statusOptions.find((option) => option.value === chefEvent.status)?.label ?? chefEvent.status}
+          </Badge>
+        </div>
+        {isPending && (
+          <div className="flex space-x-2">
+            <Button variant="secondary" size="small" onClick={() => setEnding("cancel")}>
+              Cancel Event
+            </Button>
+            <Button variant="danger" size="small" onClick={() => setEnding("reject")}>
+              Reject Event
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="p-6 space-y-6">
-        <ChefEventDetails
+        <Body
+          key={chefEvent.id}
           chefEvent={chefEvent}
           marketingTabExtra={<AttributionDetails attribution={chefEvent.attribution} />}
           menuTabExtra={
@@ -67,6 +86,8 @@ const ChefEventDetailPage = () => {
           }
         />
       </div>
+
+      {isPending && ending && <EndEventModal action={ending} chefEvent={chefEvent} onClose={() => setEnding(null)} />}
     </Container>
   )
 }
