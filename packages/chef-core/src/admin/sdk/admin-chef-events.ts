@@ -112,7 +112,27 @@ export interface AdminChefEventsResponse {
   offset: number
 }
 
-/** Reads only: chef-core has no Admin route that writes a chef event. */
+/** A new pending request. The server sets its status, price and duration. */
+export interface AdminCreateChefEventDTO {
+  slotStart?: string
+  requestedDate: string
+  requestedTime: string
+  partySize: number
+  experience_type_id: string
+  templateProductId: string
+  locationType: 'customer_location' | 'chef_location'
+  locationAddress: string
+  firstName: string
+  lastName: string
+  email: string
+  phone?: string
+  notes?: string
+  specialRequirements?: string
+  depositPaid?: boolean
+  submission_key?: string
+}
+
+/** Reads, and creating a pending request: chef-core has no Admin route that changes an existing one. */
 export class AdminChefEventsResource {
   constructor(private client: Client) {}
 
@@ -139,6 +159,15 @@ export class AdminChefEventsResource {
       method: 'GET',
       query: queryParams,
     })
+  }
+
+  /** Create a pending request */
+  async create(data: AdminCreateChefEventDTO) {
+    const response = await this.client.fetch<{ chefEvent: AdminChefEventDTO }>(`/admin/chef-events`, {
+      method: 'POST',
+      body: data,
+    })
+    return response.chefEvent
   }
 
   /**

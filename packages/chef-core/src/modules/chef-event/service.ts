@@ -65,18 +65,19 @@ class ChefEventModuleService extends MedusaService({
    * per destination (CHEF_EVENT_REQUEST_EVENTS, with bounded attempts) commit together or not at all. The events
    * are not part of a workflow event group, so crash recovery of the calling workflow cannot clear them; they are
    * delivered from the store's alarm. Nothing external is called inside the transaction: the event bus only records
-   * the work. Fails (writing nothing) when the module has no event bus.
+   * the work. Fails (writing nothing) when the module has no event bus. `notify: false` writes the row alone.
    */
   @InjectTransactionManager()
-  async createChefEventRequest(data: Record<string, any>, @MedusaContext() sharedContext: Context<EntityManager> = {}) {
+  async createChefEventRequest(data: Record<string, any>, notify = true, @MedusaContext() sharedContext: Context<EntityManager> = {}) {
     const eventBus = (this as unknown as { eventBusModuleService_?: { emit(messages: unknown, options?: Record<string, unknown>): Promise<void> } })
       .eventBusModuleService_;
-    if (!eventBus) throw new Error('chef-event requests need the event bus to record their notifications');
+    if (notify && !eventBus) throw new Error('chef-event requests need the event bus to record their notifications');
     const created = await this.createChefEvents(data as any, sharedContext);
     const chefEvent = Array.isArray(created) ? created[0] : created;
+    if (!notify) return chefEvent;
     for (const name of CHEF_EVENT_REQUEST_EVENTS) {
       const eventData = name === 'google-calendar.sync-requested' ? { chefEventId: chefEvent.id, operation: 'upsert' } : { chefEventId: chefEvent.id };
-      await eventBus.emit({ name, data: eventData }, { attempts: CHEF_EVENT_REQUEST_ATTEMPTS });
+      await eventBus!.emit({ name, data: eventData }, { attempts: CHEF_EVENT_REQUEST_ATTEMPTS });
     }
     return chefEvent;
   }
@@ -95,9 +96,10 @@ class ChefEventModuleService extends MedusaService({
   async createChefEventSubmission(
     data: Record<string, any> & { submission_key: string },
     candidate: SubmissionCandidate,
+    notify = true,
   ): Promise<{ chefEvent: any; replayed: boolean }> {
     try {
-      return { chefEvent: await this.createChefEventRequest(data), replayed: false };
+      return { chefEvent: await this.createChefEventRequest(data, notify), replayed: false };
     } catch (err) {
       const existing = await this.retrieveSubmission(data.submission_key);
       if (!existing) throw err;
