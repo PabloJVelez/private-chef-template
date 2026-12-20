@@ -1,9 +1,9 @@
 import { estimatePricePerPersonForRequest } from '@libs/constants/pricing';
 import { chefConfigFromProfile } from '@libs/config/chef/chef-profile';
-import { experienceStartingPrice, menuExperiencePrice, menuStartingPrice, priceLabel } from '@libs/util/menu-pricing';
+import { experienceStartingPrice, menuExperiencePrice, menuOffersExperience, menuStartingPrice, priceLabel } from '@libs/util/menu-pricing';
 
 const row = (experience_type_id: string, price_per_person: number) => ({ experience_type_id, price_per_person }) as never;
-const menu = (...rows: never[]) => ({ menu_experience_prices: rows });
+const menu = (...rows: never[]) => ({ menu_experience_prices: rows, allow_tbd_pricing: true });
 const offered = (...ids: string[]) => ids.map((id) => ({ id, is_active: true }));
 
 describe('menu prices', () => {
@@ -11,6 +11,20 @@ describe('menu prices', () => {
     expect(priceLabel(menuStartingPrice(menu(row('a', 12000)), offered('a')))).toBe('$120.00 per person');
     expect(priceLabel(menuStartingPrice(menu(row('a', 12000), row('b', 9500)), offered('a', 'b')))).toBe('From $95.00 per person');
     expect(priceLabel(menuStartingPrice(menu(row('a', 12000)), offered('a', 'b')))).toBe('From $120.00 per person');
+  });
+
+  it('offers missing or zero prices only by explicit opt-in and never on a failed read', () => {
+    const limited = { ...menu(row('a', 12500), row('b', 0)), allow_tbd_pricing: false };
+    expect(menuOffersExperience(limited, 'a')).toBe(true);
+    expect(menuOffersExperience(limited, 'b')).toBe(false);
+    expect(menuOffersExperience(limited, 'c')).toBe(false);
+    expect(menuOffersExperience({ menu_experience_prices: [] }, 'c')).toBe(false);
+    expect(menuOffersExperience({ allow_tbd_pricing: true }, 'c')).toBe(false);
+    expect(menuOffersExperience(menu(), 'c')).toBe(true);
+    expect(menuOffersExperience(menu(row('b', 0)), 'b')).toBe(true);
+    expect(menuExperiencePrice(limited, 'b').kind).toBe('unavailable');
+    expect(priceLabel(menuStartingPrice(limited, offered('a', 'b', 'c')))).toBe('$125.00 per person');
+    expect(priceLabel(experienceStartingPrice('c', [limited, menu(row('c', 5000))]))).toBe('$50.00 per person');
   });
 
   it('leaves out prices of experiences that are no longer offered', () => {

@@ -1,8 +1,13 @@
+import { MedusaError } from '@medusajs/framework/utils';
+import { MENU_MODULE } from '../modules/menu';
+import { STOREFRONT_VISIBLE_MENU_STATUSES } from '../modules/menu/constants';
 import { availableSlots, requireSlot } from '../lib/availability/query';
 import { createStep, createWorkflow, StepResponse, WorkflowResponse } from '@medusajs/framework/workflows-sdk';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
 import { replayOrConflict } from '../modules/chef-event/service';
 import type { SubmissionCandidate } from '../modules/chef-event/submission';
+
+export const MENU_OPTION_UNAVAILABLE = 'menu_option_unavailable';
 
 type CreateChefEventWorkflowInput = {
   slotStart?: string;
@@ -21,7 +26,6 @@ type CreateChefEventWorkflowInput = {
   phone?: string;
   notes?: string;
   attribution?: Record<string, unknown> | null;
-  totalPrice?: number;
   depositPaid?: boolean;
   specialRequirements?: string;
   estimatedDuration?: number;
@@ -62,6 +66,30 @@ const createChefEventStep = createStep(
       const existing = await chefEventModuleService.retrieveSubmission(input.submission_key);
       if (existing) return new StepResponse({ chefEvent: replayOrConflict(existing, candidateOf(input)), replayed: true });
     }
+    // A retry returns the original receipt above. Only new submissions use today's menu and price policy.
+    if (!input.templateProductId) throw new Error('Select a menu before submitting.');
+    const menus = container.resolve(MENU_MODULE);
+    const [menu] = await menus.listMenus(
+      { id: input.templateProductId, status: { $in: STOREFRONT_VISIBLE_MENU_STATUSES } },
+      { take: 1 },
+    );
+    if (!menu) {
+      throw new MedusaError(MedusaError.Types.INVALID_DATA, 'This menu is no longer available. Choose another menu.', MENU_OPTION_UNAVAILABLE);
+    }
+    const [price] = await menus.listMenuExperiencePrices({
+      menu_id: menu.id,
+      experience_type_id: input.experience_type_id,
+    });
+    const cents = Number(price?.price_per_person ?? 0);
+    if (!Number.isFinite(cents) || cents < 0) throw new Error('The configured price could not be read');
+    if (cents === 0 && menu.allow_tbd_pricing !== true) {
+      throw new MedusaError(
+        MedusaError.Types.INVALID_DATA,
+        'This experience is not available for this menu. Choose a different menu or experience.',
+        MENU_OPTION_UNAVAILABLE,
+      );
+    }
+
     let canonicalStart = input.slotStart;
     if (!canonicalStart) {
       const candidates = (
@@ -82,7 +110,7 @@ const createChefEventStep = createStep(
       ...eventInput,
       requestedDate: new Date(slot.start),
       timeZone: timezone,
-      totalPrice: input.totalPrice || 0,
+      totalPrice: (cents * input.partySize) / 100,
       depositPaid: input.depositPaid || false,
       estimatedDuration: experience.duration_minutes,
     };

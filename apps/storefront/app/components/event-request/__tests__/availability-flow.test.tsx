@@ -1,4 +1,5 @@
 import React from 'react';
+import type { StoreMenuDTO } from '@libs/util/server/data/menus.server';
 import { TextEncoder, TextDecoder } from 'util';
 // Router requires these in jsdom.
 Object.assign(globalThis, { TextEncoder, TextDecoder });
@@ -48,14 +49,18 @@ beforeEach(() => {
   HTMLElement.prototype.scrollTo = jest.fn();
 });
 afterEach(cleanup);
-function builder(experienceTypes = [experience]) {
+const menu: StoreMenuDTO = {
+  id: 'menu', name: 'Market menu', courses: [], menu_experience_prices: [], allow_tbd_pricing: true,
+  created_at: '2026-01-01', updated_at: '2026-01-01',
+};
+function builder(experienceTypes = [experience], menus: StoreMenuDTO[] = [menu]) {
   const router = createMemoryRouter(
     [
       {
         path: '/request',
         element: (
           <EventRequestForm
-            menus={[]}
+            menus={menus}
             experienceTypes={experienceTypes}
             initialValues={{
               menuId: 'menu',
@@ -151,6 +156,29 @@ test('calendar arrow keys skip unavailable dates', async () => {
   first.focus();
   fireEvent.keyDown(first, { key: 'ArrowRight' });
   expect(document.activeElement).toBe(screen.getByRole('button', { name: '2026-11-03, available' }));
+});
+
+test('a stale menu id cannot advance without an offered menu', () => {
+  builder([experience], []);
+  expect(screen.getByRole('button', { name: 'Next Step' }).disabled).toBe(true);
+});
+
+test('changing menus replaces an unpriced choice and removes it from the picker', async () => {
+  const lunch = { ...experience, id: 'lunch', name: 'Lunch', is_featured: false };
+  const special = {
+    ...menu, id: 'special', name: 'Lunch only', allow_tbd_pricing: false,
+    menu_experience_prices: [{
+      id: 'price', menu_id: 'special', experience_type_id: lunch.id, price_per_person: 6500,
+      created_at: '2026-01-01', updated_at: '2026-01-01',
+    }],
+  };
+  const view = builder([experience, lunch], [menu, special]);
+  fireEvent.click(screen.getByRole('button', { name: /Lunch only/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Experience Type/ }));
+  await waitFor(() => expect(view.container.querySelector('input[name=experienceTypeId]').value).toBe('lunch'));
+  expect(screen.queryByRole('option', { name: /Dinner/ })).toBeNull();
+  expect(screen.getByRole('combobox').value).toBe('exp:lunch');
+  expect(screen.getByRole('button', { name: 'Next Step' }).disabled).toBe(false);
 });
 
 test('changing the experience invalidates the prior arrival', async () => {

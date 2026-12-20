@@ -11,12 +11,25 @@ export type PriceDisplay = { kind: 'fixed' | 'from'; cents: number } | { kind: '
 export const PRICE_TBD = 'Pricing to be confirmed';
 export const PRICE_UNAVAILABLE = 'Price unavailable right now';
 
-const priced = (value: unknown) => {
-  const cents = Number(value);
-  return Number.isFinite(cents) && cents > 0 ? cents : null;
-};
+type MenuPricing = Pick<StoreMenuDTO, 'menu_experience_prices' | 'allow_tbd_pricing'>;
 
-function summarize(prices: (number | null)[]): PriceDisplay {
+/** Positive cents, null for an explicitly permitted quote, undefined for an option we cannot offer. */
+function optionPrice(menu: MenuPricing, experienceTypeId: string): number | null | undefined {
+  if (!Array.isArray(menu.menu_experience_prices)) return undefined;
+  const row = menu.menu_experience_prices.find((p) => p.experience_type_id === experienceTypeId);
+  const cents = Number(row?.price_per_person ?? 0);
+  if (!Number.isFinite(cents) || cents < 0) return undefined;
+  if (cents > 0) return cents;
+  return menu.allow_tbd_pricing === true ? null : undefined;
+}
+
+export function menuOffersExperience(menu: MenuPricing, experienceTypeId: string): boolean {
+  return optionPrice(menu, experienceTypeId) !== undefined;
+}
+
+function summarize(options: (number | null | undefined)[]): PriceDisplay {
+  const prices = options.filter((p): p is number | null => p !== undefined);
+  if (!prices.length) return { kind: 'unavailable' };
   const known = prices.filter((p): p is number => p !== null);
   if (!known.length) return { kind: 'tbd' };
   const cents = Math.min(...known);
@@ -24,9 +37,8 @@ function summarize(prices: (number | null)[]): PriceDisplay {
 }
 
 /** A menu's price for one experience. */
-export function menuExperiencePrice(menu: Pick<StoreMenuDTO, 'menu_experience_prices'>, experienceTypeId: string): PriceDisplay {
-  if (!Array.isArray(menu.menu_experience_prices)) return { kind: 'unavailable' };
-  return summarize([priced(menu.menu_experience_prices.find((p) => p.experience_type_id === experienceTypeId)?.price_per_person)]);
+export function menuExperiencePrice(menu: MenuPricing, experienceTypeId: string): PriceDisplay {
+  return summarize([optionPrice(menu, experienceTypeId)]);
 }
 
 /**
@@ -34,21 +46,20 @@ export function menuExperiencePrice(menu: Pick<StoreMenuDTO, 'menu_experience_pr
  * be read: the matrix may then hold prices for experiences no longer offered, so no price is claimed.
  */
 export function menuStartingPrice(
-  menu: Pick<StoreMenuDTO, 'menu_experience_prices'>,
+  menu: MenuPricing,
   experienceTypes: Pick<StoreExperienceTypeDTO, 'id' | 'is_active'>[] | null,
 ): PriceDisplay {
   if (!experienceTypes || !Array.isArray(menu.menu_experience_prices)) return { kind: 'unavailable' };
-  const rows = new Map(menu.menu_experience_prices.map((p) => [p.experience_type_id, priced(p.price_per_person)]));
-  return summarize(experienceTypes.filter((t) => t.is_active).map((t) => rows.get(t.id) ?? null));
+  return summarize(experienceTypes.filter((t) => t.is_active).map((t) => optionPrice(menu, t.id)));
 }
 
 /** An experience's starting price over the menus on offer (`null` when they could not be read). */
 export function experienceStartingPrice(
   experienceTypeId: string,
-  menus: Pick<StoreMenuDTO, 'menu_experience_prices'>[] | null,
+  menus: MenuPricing[] | null,
 ): PriceDisplay {
   if (!menus || menus.some((m) => !Array.isArray(m.menu_experience_prices))) return { kind: 'unavailable' };
-  return summarize(menus.map((m) => priced(m.menu_experience_prices!.find((p) => p.experience_type_id === experienceTypeId)?.price_per_person)));
+  return summarize(menus.map((m) => optionPrice(m, experienceTypeId)));
 }
 
 export const formatCents = (cents: number) => `$${(cents / 100).toFixed(2)}`;

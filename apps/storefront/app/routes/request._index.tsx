@@ -4,7 +4,7 @@ import type { LoaderFunctionArgs, MetaFunction, ActionFunctionArgs } from 'react
 import { useLoaderData, useSearchParams, redirect } from 'react-router';
 import { useState } from 'react';
 import { fetchMenus } from '@libs/util/server/data/menus.server';
-import { ChefEventSubmissionConflictError, createChefEventRequest } from '@libs/util/server/data/chef-events.server';
+import { ChefEventSelectionError, ChefEventSubmissionConflictError, createChefEventRequest } from '@libs/util/server/data/chef-events.server';
 import { getMedusaTransport, isMedusaTransportError } from '@libs/util/server/medusa-transport.server';
 import { fetchExperienceTypes } from '@libs/util/server/data/experience-types.server';
 import { getValidatedFormData } from 'remix-hook-form';
@@ -118,6 +118,9 @@ export const action = async (actionArgs: ActionFunctionArgs) => {
   } catch (error) {
     if (isMedusaTransportError(error)) {
       throw new Response(error.message, { status: 503, statusText: 'Store unavailable' });
+    }
+    if (error instanceof ChefEventSelectionError) {
+      return { errors: { root: { message: error.message } }, status: 400 };
     }
     if (error instanceof ChefEventSubmissionConflictError) {
       return {

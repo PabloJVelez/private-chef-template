@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { menuOffersExperience } from '@libs/util/menu-pricing';
 import { Button } from '@app/components/common/buttons/Button';
 import { ActionList } from '@app/components/common/actions-list/ActionList';
 import type { StoreMenuDTO } from '@app/../types/menus';
@@ -119,7 +120,27 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
   useEffect(() => {
     if (actionData?.errors?.root?.message) form.setError('root', { message: actionData.errors.root.message });
   }, [actionData, form.setError]);
+  const offeredMenus = useMemo(
+    () => menus.filter((menu) => experienceTypes.some((t) => t.is_active && menuOffersExperience(menu, t.id))),
+    [menus, experienceTypes],
+  );
+  const menuId = form.watch('menuId');
+  const selectedMenu = offeredMenus.find((menu) => menu.id === menuId);
+  const offeredTypes = useMemo(
+    () => selectedMenu ? experienceTypes.filter((t) => t.is_active && menuOffersExperience(selectedMenu, t.id)) : [],
+    [selectedMenu, experienceTypes],
+  );
   const selectedExperience = form.watch('experienceTypeId');
+  const selectionOffered = offeredTypes.some((t) => t.id === selectedExperience);
+
+  // Deep links and changing menus can invalidate a selection. Keep the form, price and slot in sync
+  // with the selector's featured/first default, even while the experience section is collapsed.
+  useEffect(() => {
+    if (!menuId || selectionOffered) return;
+    const next = offeredTypes.find((t) => t.is_featured) ?? offeredTypes[0];
+    form.setValue('experienceTypeId', next?.id ?? '', { shouldValidate: true });
+    form.setValue('eventType', next?.name ?? '', { shouldValidate: true });
+  }, [menuId, offeredTypes, selectionOffered, form.setValue]);
   form.watch('slotValidated');
   useEffect(() => {
     form.setValue('slotStart', '');
@@ -183,7 +204,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
         // Experience required, party size required
         return (
           !!values.eventType &&
-          !!values.experienceTypeId &&
+          selectionOffered &&
           !errors.eventType &&
           !!values.menuId &&
           values.partySize >= 2 &&
@@ -227,7 +248,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
     const step1 =
       !!v.menuId &&
       !!v.eventType &&
-      !!v.experienceTypeId &&
+      selectionOffered &&
       !e.eventType &&
       v.partySize >= 2 &&
       v.partySize <= 50 &&
@@ -294,18 +315,19 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
       case 1:
         return (
           <div className="space-y-6">
-            {!selectedExperience && (
+            {!selectionOffered && (
               <p role="alert">
-                The experience catalog is unavailable or no experience is selected. Reload the page or contact the chef
-                before continuing.
+                {!experienceTypes.length
+                  ? 'The experience catalog is unavailable. Reload the page or contact the chef before continuing.'
+                  : 'Choose an available menu and experience. If none are listed, reload the page or contact the chef.'}
               </p>
             )}
             {(() => {
               const v = form.getValues();
               const e = form.formState.errors;
-              const isEventTypeComplete = !!v.eventType && !!v.experienceTypeId && !e.eventType;
+              const isEventTypeComplete = !!v.eventType && selectionOffered && !e.eventType;
               const isPartySizeComplete = v.partySize >= 2 && v.partySize <= 50 && !e.partySize;
-              const isMenuSelected = !!v.menuId;
+              const isMenuSelected = !!selectedMenu;
 
               return (
                 <>
@@ -313,14 +335,14 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
                     key: `step1-menu-${currentStep}`,
                     defaultOpen: true,
                     header: renderSectionHeader('Select a Menu', { complete: isMenuSelected }),
-                    children: <MenuSelector menus={menus} />,
+                    children: <MenuSelector menus={offeredMenus} />,
                   })}
 
                   {renderDisclosure({
                     key: `step1-experience-${currentStep}`,
                     defaultOpen: false,
                     header: renderSectionHeader('Experience Type', { complete: isEventTypeComplete }),
-                    children: <EventTypeSelector experienceTypes={experienceTypes} />,
+                    children: offeredTypes.length ? <EventTypeSelector experienceTypes={offeredTypes} /> : <p>Choose an available menu first.</p>,
                   })}
 
                   {renderDisclosure({
