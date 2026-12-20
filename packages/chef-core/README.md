@@ -2,7 +2,7 @@
 
 The private-chef domain as a Medusa plugin, for CF-Medusa (`cf-medusa/apps/chef-api`): the single home of the chef
 functionality that is ported. It holds **pending requests** (storefront), the **menu and experience editors**, and a
-**read-only calendar, request list and request details** in Admin. Cloudflare Workers with one SQLite Durable Object
+**read-only calendar and request details** in Admin. Cloudflare Workers with one SQLite Durable Object
 per chef is the only runtime it is released for. `apps/medusa` is unchanged and does not use this package.
 
 Build: `../../node_modules/.bin/medusa plugin:build` (after `yarn workspaces focus medusa-root @pabs/chef-core`).
@@ -54,10 +54,11 @@ dashboard's copies of React, the router, the query client and `@medusajs/ui`.
 Left out, with what they belong to: creating, editing, accepting, rejecting and receipts of events, customized event
 menus, Google Calendar status and cancellation review, the order page's payout breakdown, Social Gallery, Sous Chef.
 
+Keep the template’s UI and behavior unless a deviation is explicitly approved. As in the template, open a
+request directly from Month, Day or Agenda. The `GET /admin/chef-workspace/requests` endpoint is still available.
+
 Differences from the template's screens:
 
-- **Request list**: the Chef Events page has a searchable table of all requests under the calendar. The template has
-  the read (`chef-workspace/requests`) but shows requests only on the calendar.
 - **Request details** show the template form's tabs and fields as recorded, with nothing to submit.
 - **Calendar**: without a date in the URL the template made a new date at each render, which loops on the dashboard's
   React 19. The date is now taken once.
