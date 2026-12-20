@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { Button, Input, Label, Select, Switch, Tabs, Text, Textarea } from "@medusajs/ui"
+import { Button, Checkbox, Input, Label, Select, Switch, Tabs, Text, Textarea } from "@medusajs/ui"
 import { chefEventSchema, getDefaultChefEventValues, locationTypeOptions, type ChefEventFormValues } from "../schemas"
 import { partySizeLimits } from "../../../../lib/party-size"
 import { useAdminArrivalTimes } from "../../../hooks/availability"
+import { useEmailEnabled } from "../../../hooks/chef-workspace"
 import { useAdminListExperienceTypes } from "../../../hooks/experience-types"
 import { useAdminListMenuPricing, useAdminListMenus } from "../../../hooks/menus"
 import type { AdminCreateChefEventDTO } from "../../../sdk/admin-chef-events"
@@ -13,7 +14,7 @@ const TAB_FIELDS: Record<string, (keyof ChefEventFormValues)[]> = {
   general: ["requestedDate", "requestedTime", "partySize", "experience_type_id", "templateProductId"],
   contact: ["firstName", "lastName", "email", "phone"],
   location: ["locationType", "locationAddress"],
-  details: ["notes", "specialRequirements", "depositPaid"],
+  details: ["notes", "specialRequirements", "depositPaid", "acknowledgeGuest"],
 }
 
 const FieldError = ({ children }: { children?: ReactNode }) =>
@@ -39,6 +40,7 @@ export const ChefEventForm = ({ onSubmit, isLoading = false, onCancel }: ChefEve
     defaultValues: getDefaultChefEventValues(),
   })
   const values = watch()
+  const emailEnabled = useEmailEnabled()
 
   const menusQuery = useAdminListMenus({ limit: 100, status: "active" })
   const menus = menusQuery.data?.menus ?? []
@@ -280,6 +282,23 @@ export const ChefEventForm = ({ onSubmit, isLoading = false, onCancel }: ChefEve
                 <Label htmlFor="depositPaid">Deposit Paid</Label>
                 <Text size="small" className="text-ui-fg-subtle">Records a deposit paid elsewhere. No payment is taken.</Text>
               </div>
+            </div>
+          </div>
+          <div className="flex items-start space-x-2">
+            <Checkbox
+              id="acknowledgeGuest"
+              className="mt-0.5"
+              checked={values.acknowledgeGuest}
+              disabled={!emailEnabled}
+              onCheckedChange={(checked) => setValue("acknowledgeGuest", checked === true)}
+            />
+            <div>
+              <Label htmlFor="acknowledgeGuest">Email the guest an acknowledgment</Label>
+              <Text size="small" className="text-ui-fg-subtle">
+                {emailEnabled === false
+                  ? "Email is off for this store."
+                  : "Says the request was received. It does not confirm the booking, reserve the time or ask for payment."}
+              </Text>
             </div>
           </div>
         </Tabs.Content>

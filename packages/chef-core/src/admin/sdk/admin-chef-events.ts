@@ -130,6 +130,8 @@ export interface AdminCreateChefEventDTO {
   notes?: string
   specialRequirements?: string
   depositPaid?: boolean
+  /** Email the guest that the request was received. Sent only when true. */
+  acknowledgeGuest?: boolean
   submission_key?: string
 }
 

@@ -27,6 +27,10 @@ It builds against this repository's Medusa 2.22.6; CF-Medusa bundles it with its
 | `api/admin/availability/**`, `workflows/save-availability.ts`, `lib/availability/initial-notice.ts` | Copied |
 | `api/admin/{menus,experience-types}/**`, `workflows/*menu*`, `workflows/delete-experience-type.ts` | Copied; saves and deletions changed (below) |
 | `api/admin/chef-workspace/storefront` | **New**: the store's storefront origin, to preview `/assets/...` images |
+| `api/admin/chef-workspace/notifications` | **New**: whether this store sends email |
+| `emails/**` | The template's layout and request email; real content and wording changed (below) |
+| `providers/resend` | The template's Resend provider, for Workers: `fetch`, idempotency keys, and a failure throws |
+| `subscribers/chef-event-email.ts` | From `subscribers/chef-event-requested.ts`: one email per event (below) |
 | `api/middlewares.ts` | **New**: Medusa's `/admin/workflows-executions/:id/run` refuses the event-writing workflow |
 | `admin/**` | The template's navigation, landing page, login, order list, Menus, Experiences, Chef Events and Settings > Availability (below) |
 | `lib/admin-vite.ts` | **New**: adds `src/admin` and its dashboard overrides to an app's dashboard build |
@@ -95,10 +99,32 @@ Differences in what a save does:
   the actual price, duration and event name. A changed rate returns 409 before saving. Review the refreshed price
   and submit again. A missing or failed price lookup cannot be treated as a quote.
 - Both entry paths require whole guest counts within 2 to 50 and the experience's own inclusive limits.
-- Nothing is reserved or charged. `depositPaid` only records a payment made elsewhere. No notification is queued
-  for Admin creation in this phase (`withoutNotifications`).
+- Nothing is reserved or charged. `depositPaid` only records a payment made elsewhere. The chef and the calendar
+  are not told about it (`withoutNotifications`).
+- `acknowledgeGuest` (the form's checkbox, off by default) emails the guest an acknowledgment, and nothing else. It is
+  refused while the store's email is off.
 - An identical retry with the same submission key returns the original receipt even if the menu price has since
-  changed. A different reviewed rate or deposit flag under a saved key conflicts instead of silently ignoring edits.
+  changed. A different reviewed rate, deposit flag or acknowledgment choice under a saved key conflicts instead of silently
+  ignoring edits.
+
+## Request emails
+
+A storefront request emails the guest and each of the chef's addresses. The app turns this on with
+`projectConfig.chefEmail` (`lib/request-emails.ts`: sending address, recipients, Admin origin) and a notification
+provider for the `email` channel. Without that setting nothing is recorded, so turning it on later sends nothing for
+earlier requests.
+
+- **One event per email** (`chef-event.email-requested`), written in the request's own transaction. One recipient's
+  failure is retried alone, and cannot lose the request. The template sent all of them in one handler.
+- **The stored notification is the message.** A retry sends the same content under the same idempotency key. One left
+  `pending` by a crash is sent again: Medusa skips those and would report success.
+- **Content** is what was stored: the menu and experience names, the arrival in the chef's time zone, the party, and the
+  price or "To be confirmed". The template showed "Custom Menu", the server's time zone and a guessed price. Name, contact
+  and response time come from the store's profile.
+- **Wording.** "Bill to", the payment link step and "Thank you for choosing us" are gone: a request is not a booking,
+  reserves no time and takes no payment.
+- The guest's queued acknowledgment is noted in the request's existing `emailHistory` (`queuedAt`, not a delivery
+  receipt), so a retry with a changed choice can be refused. No column was added.
 
 ## Submission keys (one request per storefront submission)
 
@@ -125,5 +151,5 @@ previous migration, the generator also proposes dropping `chef_event_schedule_ed
 exclusion index and other constraints the hand-written migrations create outside the models: never keep those
 statements from a generated migration here.
 
-**Known gap.** If the store dies after the request is written and before its events are staged, the events are
-lost, and a retry (a copy) does not send them either. Notification recovery is separate work.
+**Notifications.** The request and its events are written in one transaction, so a crash leaves both or neither, and a
+copy sends nothing.

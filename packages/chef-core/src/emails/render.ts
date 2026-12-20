@@ -1,0 +1,17 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { chefEventRequestedEmail, type ChefEventRequestedEmailProps } from './chef-event-requested';
+
+/** The template names this package renders, as the template's Resend provider lists them. */
+const templates: Record<string, (props: any) => React.ReactElement> = {
+  'chef-event-requested': (props: ChefEventRequestedEmailProps) => chefEventRequestedEmail(props),
+};
+
+/** The doctype `@react-email/render` writes. That package is not used: it bundles an HTML formatter the Worker would carry. */
+const DOCTYPE =
+  '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">';
+
+export function renderEmail(template: string, props: unknown): string {
+  const build = templates[template];
+  if (!build) throw new Error(`No email template is named "${template}"`);
+  return DOCTYPE + renderToStaticMarkup(build(props));
+}
