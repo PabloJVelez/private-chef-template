@@ -20,8 +20,9 @@ export const useAdminCreateChefEventMutation = () => {
     mutationFn: async (data: AdminCreateChefEventDTO) => {
       return await sdk.admin.chefEvents.create(data)
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: QUERY_KEY })
+    // A create may have committed even if its response was lost. Refresh before the chef checks Events.
+    onSettled: () => {
+      return queryClient.invalidateQueries({ queryKey: QUERY_KEY })
     },
   })
 }
