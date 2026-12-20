@@ -41,6 +41,10 @@ export function parseQuery<T extends z.ZodTypeAny>(schema: T, input: unknown): z
   if (!result.success) throw new MedusaError(MedusaError.Types.INVALID_DATA, result.error.message);
   return result.data;
 }
+/** `$ilike` pattern for "contains this text", with the text's own `%`, `_` and `\\` taken literally. */
+export function containsText(text: string): string {
+  return `%${text.replace(/[\\%_]/g, '\\$&')}%`;
+}
 export function eventFilters(input: z.infer<typeof filters>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   if (input.statuses?.length) result.status = { $in: input.statuses };
@@ -50,7 +54,7 @@ export function eventFilters(input: z.infer<typeof filters>): Record<string, unk
   // Explicit fields: the native model has no searchable-property metadata for `q`.
   if (input.q)
     result.$or = ['firstName', 'lastName', 'eventType'].map((field) => ({
-      [field]: { $ilike: `%${input.q!.replace(/[\\%_]/g, '\\$&')}%` },
+      [field]: { $ilike: containsText(input.q!) },
     }));
   return result;
 }

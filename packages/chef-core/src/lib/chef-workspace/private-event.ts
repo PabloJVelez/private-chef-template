@@ -22,11 +22,13 @@ export type PrivateEventRead = {
   lastName: string;
   eventType: string;
 };
+/** How long a request without a duration shows on the calendar. Never a reservation. */
+export const DEFAULT_DISPLAY_MINUTES = 60;
 export function privateEventSummary(event: PrivateEventRead): RequestSummary {
   const start = event.requestedDate ? new Date(event.requestedDate).getTime() : NaN;
   // Preserve the calendar's existing 60-minute display estimate for legacy records.
   // This is never a reservation or a new date for an unscheduled record.
-  const minutes = Number(event.estimatedDuration ?? 60);
+  const minutes = Number(event.estimatedDuration ?? DEFAULT_DISPLAY_MINUTES);
   const requestedTime =
     Number.isFinite(start) && Number.isFinite(minutes) && minutes >= 0
       ? { start: new Date(start).toISOString(), end: new Date(start + minutes * 60000).toISOString() }

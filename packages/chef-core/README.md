@@ -1,8 +1,9 @@
-# @pabs/chef-core (two-chef pilot)
+# @pabs/chef-core
 
-The private-chef domain as a Medusa plugin, for the two-chef local pilot on CF-Medusa
-(`cf-medusa/apps/chef-api`). It holds only what a **pending request** needs. `apps/medusa` is unchanged and keeps
-running as before; this package is a copy of the parts the pilot uses, not yet the source of truth.
+The private-chef domain as a Medusa plugin, for CF-Medusa (`cf-medusa/apps/chef-api`): the single home of the chef
+functionality that is ported. It holds **pending requests** (storefront), the **menu and experience editors**, and a
+**read-only calendar, request list and request details** in Admin. Cloudflare Workers with one SQLite Durable Object
+per chef is the only runtime it is released for. `apps/medusa` is unchanged and does not use this package.
 
 Build: `../../node_modules/.bin/medusa plugin:build` (after `yarn workspaces focus medusa-root @pabs/chef-core`).
 It builds against this repository's Medusa 2.22.6; CF-Medusa bundles it with its own Medusa 2.23.1
@@ -20,8 +21,12 @@ It builds against this repository's Medusa 2.22.6; CF-Medusa bundles it with its
 | `links/product-menu.ts`, `workflows/create-chef-event.ts` | Copied unchanged |
 | `api/store/{menus,experience-types,availability}/**` | Copied (GET only, as in the template) |
 | `api/store/chef-events/route.ts` | Copied (POST only). `[id]/route.ts` and `[id]/initialize-cart` are not included |
-| `api/admin/chef-events/route.ts`, `[id]/route.ts`, `api/admin/menus/route.ts` | **New**, GET only |
-| `admin/routes/{menus,chef-events,chef-events/[id]}` | **New**, read-only pages; no `react-router-dom` import (a plugin's own copy does not share the dashboard's router) |
+| `api/admin/chef-events/**`, `api/admin/chef-workspace/{calendar,requests}` | Copied, **GET only**: no event write route is registered |
+| `api/admin/{menus,experience-types}/**`, `workflows/*menu*`, `workflows/delete-experience-type.ts` | Copied; saves and deletions changed (below) |
+| `api/admin/chef-workspace/storefront` | **New**: the store's storefront origin, to preview `/assets/...` images |
+| `api/middlewares.ts` | **New**: Medusa's `/admin/workflows-executions/:id/run` refuses the event-writing workflow |
+| `admin/**` | The template's navigation, landing page, login, order list, Menus, Experiences and Chef Events (below) |
+| `lib/admin-vite.ts` | **New**: adds `src/admin` and its dashboard overrides to an app's dashboard build |
 
 ## Changes from the template, and why
 
@@ -33,9 +38,41 @@ module, and behaving the same on Postgres. Recheck when CF-Medusa's SQL translat
 2. `modules/scheduling/service.ts` `overlapping_`: `set local statement_timeout = '5s'` runs only when the manager is
    Postgres ("near \"set\": syntax error" on SQLite, where a single-threaded Durable Object has no equivalent).
 
-Not changed because the pilot never calls them, so they still need porting: `chef-event/service.ts`
-`readCalendarEvents_` (also `set local statement_timeout`, plus `interval` arithmetic) and every acceptance,
-schedule-edit and reservation write (raw SQL with `for update`, Postgres exclusion constraints).
+3. `modules/chef-event/service.ts` `readCalendarEvents`: module-service reads instead of raw SQL with `interval`
+   arithmetic. Same rule: a request is in the range when its own duration (60 minutes when it has none) overlaps it.
+
+Not changed because nothing calls them, so they still need porting: every acceptance, schedule-edit and reservation
+write (raw SQL with `for update`, Postgres exclusion constraints).
+
+## Admin
+
+`src/admin` is built **from source** with the app's dashboard (`lib/admin-vite.ts`, used by
+`cf-medusa/apps/chef-api/scripts/build-dashboard.mjs`), as the template's own Admin is. The compiled plugin Admin is
+not used: it has no dashboard overrides, and the dashboard would not load its stylesheet. The pages use the
+dashboard's copies of React, the router, the query client and `@medusajs/ui`.
+
+Left out, with what they belong to: creating, editing, accepting, rejecting and receipts of events, customized event
+menus, Google Calendar status and cancellation review, the order page's payout breakdown, Social Gallery, Sous Chef.
+
+Differences from the template's screens:
+
+- **Request list**: the Chef Events page has a searchable table of all requests under the calendar. The template has
+  the read (`chef-workspace/requests`) but shows requests only on the calendar.
+- **Request details** show the template form's tabs and fields as recorded, with nothing to submit.
+- **Calendar**: without a date in the URL the template made a new date at each render, which loops on the dashboard's
+  React 19. The date is now taken once.
+
+Differences in what a save does:
+
+- **Menus save completely or not at all.** Create, edit, duplicate and price lists are each one transaction of the
+  menu module. The template wrote row by row and could leave a menu without its courses.
+- **What was not edited is kept**: images are sent only when the Media tab changed; a stored file reference stays with
+  its image; prices of inactive experiences stay. Images can be storefront paths (`/assets/...`), which the template
+  refused, and dishes without a description can be saved.
+- **Deletions that would change prior requests are refused**, with the alternative (Inactive): an experience that
+  requests or menu prices refer to, and a menu that requests were made for. An unused experience is soft-deleted.
+  The check and the deletion are separate steps: it is not a database constraint.
+- Searches take `%`, `_` and `\` literally.
 
 ## Submission keys (one request per storefront submission)
 
