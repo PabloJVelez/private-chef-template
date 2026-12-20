@@ -33,6 +33,8 @@ const createChefEventSchema = z.object({
   notes: z.string().default(""),
   specialRequirements: z.string().default(""),
   depositPaid: z.boolean().default(false),
+  /** Email the guest that the request was received. Only an explicit yes sends it. */
+  acknowledgeGuest: z.boolean().default(false),
   /** One request per key: a double click or a retry after a lost response returns the first one's request */
   submission_key: z.string().regex(SUBMISSION_KEY, "Invalid submission key").optional(),
 })

@@ -17,6 +17,9 @@ export class AdminChefWorkspaceResource {
   storefront() {
     return this.client.fetch<{ url: string | null }>('/admin/chef-workspace/storefront', { method: 'GET' });
   }
+  notifications() {
+    return this.client.fetch<{ email_enabled: boolean }>('/admin/chef-workspace/notifications', { method: 'GET' });
+  }
   requests(query: AdminListChefEventsQuery = {}) {
     return this.client.fetch<RequestPage>('/admin/chef-workspace/requests', { method: 'GET', query: params(query) });
   }

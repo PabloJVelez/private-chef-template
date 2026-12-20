@@ -13,6 +13,15 @@ export function useStorefrontUrl() {
   return data?.url ?? null;
 }
 
+/** Whether this store sends email (undefined until known). */
+export function useEmailEnabled() {
+  const { data } = useQuery({
+    queryKey: ['chef-workspace', 'notifications'],
+    queryFn: () => sdk.admin.chefWorkspace.notifications(),
+  });
+  return data?.email_enabled;
+}
+
 // Existing event mutations already invalidate this prefix, including these read projections.
 export function useAdminWorkspaceRequests(query: AdminListChefEventsQuery = {}) {
   return useQuery({

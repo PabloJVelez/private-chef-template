@@ -5,6 +5,8 @@
  * used is a conflict.
  */
 
+import { guestAcknowledgmentQueued } from './emails';
+
 /** A key the storefront generates per form (a UUID); anything else is refused by the route. */
 export const SUBMISSION_KEY = /^[A-Za-z0-9_-]{16,128}$/;
 
@@ -18,6 +20,8 @@ export type SubmissionCandidate = {
   partySize: number;
   depositPaid?: boolean;
   expectedPricePerPerson?: number;
+  /** The chef's choice in Admin. The storefront has none, and leaves it out. */
+  acknowledgeGuest?: boolean;
   experience_type_id?: string | null;
   templateProductId?: string | null;
   locationType: string;
@@ -51,6 +55,7 @@ export function submissionMatches(existing: Record<string, any>, candidate: Subm
     Boolean(existing.depositPaid) === (candidate.depositPaid ?? false) &&
     (candidate.expectedPricePerPerson === undefined ||
       Math.round(Number(existing.totalPrice) * 100) === candidate.expectedPricePerPerson * candidate.partySize) &&
+    (candidate.acknowledgeGuest === undefined || guestAcknowledgmentQueued(existing) === candidate.acknowledgeGuest) &&
     text(existing.experience_type_id) === text(candidate.experience_type_id) &&
     text(existing.templateProductId) === text(candidate.templateProductId) &&
     text(existing.locationType) === text(candidate.locationType) &&

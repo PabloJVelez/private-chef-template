@@ -1,6 +1,8 @@
 import { MedusaError } from '@medusajs/framework/utils';
 import { MENU_MODULE } from '../modules/menu';
 import { STOREFRONT_VISIBLE_MENU_STATUSES } from '../modules/menu/constants';
+import { chefEmailSettings } from '../lib/request-emails';
+import type { RequestEmail } from '../modules/chef-event/emails';
 import { partySizeLimits } from '../lib/party-size';
 import { availableSlots, requireSlot } from '../lib/availability/query';
 import { createStep, createWorkflow, StepResponse, WorkflowResponse } from '@medusajs/framework/workflows-sdk';
@@ -35,8 +37,10 @@ type CreateChefEventWorkflowInput = {
   estimatedDuration?: number;
   /** The storefront's key for this submission: one request per key (modules/chef-event/submission.ts). */
   submission_key?: string | null;
-  /** Entered by the chef in Admin: nobody has to be told about it, so no delivery is recorded. */
+  /** Entered by the chef in Admin: the chef and the calendar do not have to be told about it. */
   withoutNotifications?: boolean;
+  /** Admin only: whether the chef chose to email the guest an acknowledgment. The storefront always sends it. */
+  acknowledgeGuest?: boolean;
 };
 
 /** What the customer submitted, for comparing a copy of the submission with the stored request. */
@@ -48,6 +52,7 @@ function candidateOf(input: CreateChefEventWorkflowInput, start?: string): Submi
     partySize: input.partySize,
     depositPaid: input.depositPaid ?? false,
     expectedPricePerPerson: input.expectedPricePerPerson,
+    acknowledgeGuest: input.acknowledgeGuest,
     experience_type_id: input.experience_type_id,
     templateProductId: input.templateProductId,
     locationType: input.locationType,
@@ -59,6 +64,21 @@ function candidateOf(input: CreateChefEventWorkflowInput, start?: string): Submi
     notes: input.notes,
     specialRequirements: input.specialRequirements,
   };
+}
+
+/** Who this request emails, decided once, when it is recorded. Nobody while the store's email is off. */
+function emailsFor(container: any, input: CreateChefEventWorkflowInput): RequestEmail[] {
+  const settings = chefEmailSettings(container);
+  const guest: RequestEmail = { kind: 'guest', to: input.email };
+  if (input.withoutNotifications) {
+    if (!input.acknowledgeGuest) return [];
+    // Never record a choice that cannot be carried out
+    if (!settings) throw invalid('Email is off for this store, so the guest cannot be sent an acknowledgment. Clear that option and try again.');
+    return [guest];
+  }
+  if (!settings) return [];
+  if (!settings.recipients.length) container.resolve('logger').warn('No address is configured to hear about new requests');
+  return [{ ...guest, guestSubmitted: true }, ...settings.recipients.map((to): RequestEmail => ({ kind: 'chef', to }))];
 }
 
 const invalid = (message: string) => new MedusaError(MedusaError.Types.INVALID_DATA, message);
@@ -124,8 +144,9 @@ const createChefEventStep = createStep(
     if (!Number.isInteger(input.partySize) || input.partySize < min || input.partySize > max) {
       throw new MedusaError(MedusaError.Types.INVALID_DATA, message, PARTY_SIZE_UNAVAILABLE);
     }
-    const { slotStart, withoutNotifications, expectedPricePerPerson, ...eventInput } = input;
+    const { slotStart, withoutNotifications, expectedPricePerPerson, acknowledgeGuest, ...eventInput } = input;
     const notify = !withoutNotifications;
+    const emails = emailsFor(container, input);
     const data = {
       ...eventInput,
       requestedDate: new Date(slot.start),
@@ -139,10 +160,11 @@ const createChefEventStep = createStep(
         { ...data, submission_key: input.submission_key },
         candidateOf(input, slot.start),
         notify,
+        emails,
       );
       return new StepResponse(submitted);
     }
-    const chefEvent = await chefEventModuleService.createChefEventRequest(data, notify);
+    const chefEvent = await chefEventModuleService.createChefEventRequest(data, notify, emails);
 
     return new StepResponse({ chefEvent, replayed: false });
   },
@@ -153,7 +175,7 @@ export const createChefEventWorkflow = createWorkflow(
   function (input: CreateChefEventWorkflowInput) {
     // The request and its notifications are recorded together inside the step (createChefEventRequest), so a
     // crash after the write cannot lose them and a failure before it leaves neither. A copy of a submission
-    // (replayed) records nothing, and neither does a request the chef enters in Admin.
+    // (replayed) records nothing. A request the chef enters in Admin records at most the guest's acknowledgment.
     const { chefEvent, replayed } = createChefEventStep(input);
 
     return new WorkflowResponse({

@@ -1,0 +1,115 @@
+/**
+ * The emails a new request sends: the guest's acknowledgment and one alert per address the chef's deployment lists.
+ * Each is its own durable event, recorded with the request (modules/chef-event/service.ts), so each is retried on its
+ * own (subscribers/chef-event-email.ts).
+ */
+import { createHash } from 'node:crypto';
+import { Modules } from '@medusajs/framework/utils';
+import { EXPERIENCE_TYPE_MODULE } from '../modules/experience-type';
+import { MENU_MODULE } from '../modules/menu';
+import type { ChefEventRequestedEmailProps } from '../emails/chef-event-requested';
+import { requestedStartInEventZone, resolveChefEventDisplayZone } from './chef-event-datetime-display';
+import { REQUEST_EMAIL_EVENT, type RequestEmail } from '../modules/chef-event/emails';
+import { CHEF_PROFILE_METADATA } from './provisioning/constants';
+import type { ChefProfile } from './provisioning/schema';
+
+type Container = { resolve: (key: string) => any };
+
+/**
+ * The store's email settings, set by the app as `projectConfig.chefEmail` (the part of the
+ * config where Medusa keeps keys it does not know). Without them email is off: no email
+ * is recorded, so turning it on later sends nothing for earlier requests.
+ */
+export type ChefEmailSettings = {
+  /** The sending address. The name beside it is the chef's. */
+  from: string;
+  /** Who hears about a new request. */
+  recipients: string[];
+  /** The origin of this store's Admin. */
+  adminUrl: string;
+};
+
+export function chefEmailSettings(container: Container): ChefEmailSettings | null {
+  return container.resolve('configModule').projectConfig.chefEmail ?? null;
+}
+
+/**
+ * One key per request, kind and recipient: every attempt at one email carries the same one. The address is hashed,
+ * as keys are kept in logs.
+ */
+export const requestEmailKey = (chefEventId: string, { kind, to }: RequestEmail) =>
+  `chef-event-requested/${chefEventId}/${kind}/${createHash('sha256').update(to.toLowerCase()).digest('hex').slice(0, 32)}`;
+
+const usd = (value: number) => value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+const header = (value: string) => value.replace(/[\r\n"<>\\]+/g, ' ').trim();
+
+const LOCATIONS: Record<string, string> = {
+  customer_location: "at Customer's Location",
+  chef_location: "at Chef's Location",
+};
+
+/** The notification for one of a stored request's emails. */
+export async function composeRequestEmail(container: Container, settings: ChefEmailSettings, request: Record<string, any>, email: RequestEmail) {
+  const [[store], [menu], [experience]] = await Promise.all([
+    container.resolve(Modules.STORE).listStores({}, { take: 1 }),
+    // the names on the request's own menu and experience, even if the chef removed them a moment later
+    container.resolve(MENU_MODULE).listMenus({ id: request.templateProductId }, { take: 1, withDeleted: true }),
+    container.resolve(EXPERIENCE_TYPE_MODULE).listExperienceTypes({ id: request.experience_type_id }, { take: 1, withDeleted: true }),
+  ]);
+  const profile = store?.metadata?.[CHEF_PROFILE_METADATA] as ChefProfile | undefined;
+  const brand = {
+    name: profile?.display_name ?? store?.name ?? '',
+    email: profile?.contact?.email ?? '',
+    phone: profile?.contact?.phone ?? '',
+    response_time: profile?.contact?.response_time ?? '',
+  };
+
+  const start = requestedStartInEventZone(request).setLocale('en-US');
+  const total = Number(request.totalPrice);
+  const eventType = experience?.name ?? request.eventType;
+  const guest = email.kind === 'guest';
+  const props: ChefEventRequestedEmailProps = {
+    emailType: guest ? 'customer_confirmation' : 'chef_notification',
+    customer: {
+      first_name: request.firstName,
+      last_name: request.lastName,
+      email: request.email,
+      phone: request.phone || 'Not provided',
+    },
+    booking: {
+      date: start.toFormat('cccc, LLLL d, yyyy'),
+      time: `${start.toFormat('h:mm a ZZZZ')} (${resolveChefEventDisplayZone(request)})`,
+      menu: menu?.name ?? 'Not available',
+      event_type: eventType,
+      location_type: LOCATIONS[request.locationType] ?? request.locationType,
+      location_address: request.locationAddress || 'Not provided',
+      party_size: request.partySize,
+      notes: request.notes ?? '',
+      special_requirements: request.specialRequirements ?? '',
+    },
+    // 0 is stored for a menu whose price the chef gives on request
+    event: { total_price: total > 0 ? usd(total) : 'To be confirmed' },
+    requestReference: request.id.slice(-8).toUpperCase(),
+    brand,
+    year: new Date().getFullYear(),
+    ...(guest ? {} : { adminUrl: `${settings.adminUrl}/app/chef-events/${request.id}` }),
+  };
+  const replyTo = guest ? brand.email : request.email;
+  return {
+    to: email.to,
+    from: `"${header(brand.name)}" <${settings.from}>`,
+    channel: 'email',
+    template: 'chef-event-requested',
+    data: {
+      ...props,
+      subject: header(
+        guest ? `We received your request: ${eventType}` : `New request: ${eventType}, ${start.toFormat('LLL d')}, ${request.partySize} guests`,
+      ),
+      ...(replyTo ? { reply_to: replyTo } : {}),
+    },
+    trigger_type: REQUEST_EMAIL_EVENT,
+    resource_type: 'chef_event',
+    resource_id: request.id,
+    idempotency_key: requestEmailKey(request.id, email),
+  };
+}

@@ -15,6 +15,7 @@ export const chefEventSchema = z.object({
   phone: z.string(),
   notes: z.string(),
   depositPaid: z.boolean(),
+  acknowledgeGuest: z.boolean(),
   specialRequirements: z.string(),
 })
 export type ChefEventFormValues = z.infer<typeof chefEventSchema>
@@ -33,6 +34,7 @@ export const getDefaultChefEventValues = (): ChefEventFormValues => ({
   phone: "",
   notes: "",
   depositPaid: false,
+  acknowledgeGuest: false,
   specialRequirements: "",
 })
 

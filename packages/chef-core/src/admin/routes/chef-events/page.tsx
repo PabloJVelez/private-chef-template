@@ -15,7 +15,7 @@ const ChefEventsPage = () => {
       await createChefEvent.mutateAsync(data);
       setShowCreateModal(false);
       toast.success('Chef Event Created', {
-        description: 'The pending request was recorded. It does not reserve the time.',
+        description: `The pending request was recorded. It does not reserve the time.${data.acknowledgeGuest ? ' The guest will be emailed an acknowledgment.' : ''}`,
         duration: 3000,
       });
     } catch (error) {
