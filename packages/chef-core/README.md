@@ -113,8 +113,9 @@ Differences in what a save does:
 
 A storefront request emails the guest and each of the chef's addresses. The app turns this on with
 `projectConfig.chefEmail` (`lib/request-emails.ts`: sending address, recipients, Admin origin) and a notification
-provider for the `email` channel. Without that setting nothing is recorded, so turning it on later sends nothing for
-earlier requests.
+provider for the `email` channel. The Resend provider takes the API key as a private provider option, not a
+`projectConfig` field, and posts directly to `https://api.resend.com/emails`. With email off, no email is queued
+and turning it on later sends nothing for earlier requests.
 
 - **One event per email** (`chef-event.email-requested`), written in the request's own transaction. One recipient's
   failure is retried alone, and cannot lose the request. The template sent all of them in one handler.
