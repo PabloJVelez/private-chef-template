@@ -133,7 +133,7 @@ Differences in what a save does:
   when the request still shows that change, otherwise 409. This needs no table. The template's receipts
   (`chef_event_schedule_edit`) are PostgreSQL only and do not exist in CF-Medusa stores, which are created from the
   models. What is given up is history: after a lost answer *and* a later change, the answer is "this changed", not what
-  became of the lost command.
+  became of the lost command. Check Result reports uncertainty if a later change superseded the move.
 - **The price never follows an edit.** Guests, menu and experience can change and the total stays, unless the chef types
   another (empty is "To be confirmed"). Only fields that change are held to today's rules, so an older request with
   values that are no longer allowed can still be edited. Another experience has to be offered at the event's time.
@@ -154,7 +154,10 @@ and turning it on later sends nothing for earlier requests.
 - **Operator stop.** If a queued email reaches the subscriber with delivery off, it fails without a delivery
   receipt. The paired Worker recognizes BullMQ's `UnrecoverableError` name and keeps the failed event and reason.
   Re-enabling does not restart that job. This is not a recall of mail the provider may already have accepted.
-- **The stored notification is the message.** A retry sends the same content under the same idempotency key. One left
+- **Outstanding guest acknowledgments:** never retarget them. Check the saved recipient and pending status before
+  composing and again before handing off a new or stored copy. If either changed, permanently fail the job without
+  a delivery receipt. A message already handed off might still arrive. Chef alerts and rejection notices are independent.
+- **The stored notification is the message.** An eligible retry sends the same content under the same idempotency key. One left
   `pending` by a crash is sent again: Medusa skips those and would report success.
 - **Content** is what was stored: the menu and experience names, the arrival in the chef's time zone, the party, and the
   price or "To be confirmed". The template showed "Custom Menu", the server's time zone and a guessed price. Name, contact
@@ -166,9 +169,10 @@ and turning it on later sends nothing for earlier requests.
 - **Rejecting emails the guest** the chef's reason, once, as its own event (`chef-event.rejection-email-requested`) written
   with the rejection. The template also printed the chef's private notes; here they, Notes and Special Requirements are
   not passed to the email. The route answers `guestEmail: "queued"` or, with email off, `"off"`: neither says it
-  arrived. Edits, reschedules and cancellations email nobody, as in the template.
+  arrived. Edits, reschedules and cancellations email nobody, as in the template. Save or discard edits
+  before Reject or Cancel. The confirmation names the saved recipient when email is enabled.
 - A guest acknowledgment that is first written after the chef edited the request leaves out Notes and Special
-  Requirements, as they may no longer be the guest's words. One written earlier is sent again as it was.
+  Requirements, as they may no longer be the guest's words. An eligible retry keeps the original content.
 
 ## Submission keys (one request per storefront submission)
 

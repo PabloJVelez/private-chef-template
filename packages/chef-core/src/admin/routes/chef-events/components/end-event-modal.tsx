@@ -7,7 +7,7 @@ import type { AdminRevisedChefEventDTO } from "../../../sdk/admin-chef-events"
 /** The template's Reject modal, and Cancel as its own action (the template's was a status option in the form). */
 export const EndEventModal = ({ action, chefEvent, onClose }: { action: "reject" | "cancel"; chefEvent: AdminRevisedChefEventDTO; onClose: () => void }) => {
   // The version the chef was looking at when deciding
-  const [expectedRevision] = useState(chefEvent.revision)
+  const [{ revision: expectedRevision, email: recipient }] = useState(chefEvent)
   const [rejectionReason, setRejectionReason] = useState("")
   const [chefNotes, setChefNotes] = useState("")
   const [problem, setProblem] = useState<string>()
@@ -47,15 +47,21 @@ export const EndEventModal = ({ action, chefEvent, onClose }: { action: "reject"
         </FocusModal.Header>
         <FocusModal.Body className="overflow-y-auto p-6">
           <div className="mx-auto max-w-xl space-y-4">
-            {rejecting ? (
+            {stale ? (
+              <p role="alert" className="text-ui-fg-error text-sm">This request changed. Review the latest details before deciding.</p>
+            ) : rejecting ? (
+              <p>
+                This will reject the event.{" "}
+                {emailEnabled === false
+                  ? "Email is off for this store, so the guest will not be told. Contact them yourself."
+                  : <>{emailEnabled ? "The reason below will be emailed to" : "If email is enabled, the reason below will be emailed to"} <strong className="inline-block max-w-full break-all">{recipient}</strong>.</>}{" "}
+                It cannot be reopened.
+              </p>
+            ) : (
+              <p>This will cancel the request. The guest is not emailed and it cannot be reopened. The record is kept: filter the calendar by Cancelled to see it.</p>
+            )}
+            {rejecting && (
               <>
-                <p>
-                  This will reject the event.{" "}
-                  {emailEnabled === false
-                    ? "Email is off for this store, so the guest will not be told. Contact them yourself."
-                    : "The guest will be emailed the reason below."}{" "}
-                  It cannot be reopened.
-                </p>
                 <div>
                   <Label htmlFor="rejection-reason">Rejection Reason *{emailEnabled === false ? "" : " (the guest reads this)"}</Label>
                   <Textarea id="rejection-reason" placeholder="Please provide a reason for rejecting this event..." value={rejectionReason} onChange={(e) => { setRejectionReason(e.target.value); setProblem(undefined) }} />
@@ -65,10 +71,8 @@ export const EndEventModal = ({ action, chefEvent, onClose }: { action: "reject"
                   <Textarea id="rejection-notes" placeholder="Only you see these notes." value={chefNotes} onChange={(e) => setChefNotes(e.target.value)} />
                 </div>
               </>
-            ) : (
-              <p>This will cancel the request. The guest is not emailed and it cannot be reopened. The record is kept: filter the calendar by Cancelled to see it.</p>
             )}
-            {problem && <p role="alert" className="text-ui-fg-error text-sm">{problem}</p>}
+            {!stale && problem && <p role="alert" className="text-ui-fg-error text-sm">{problem}</p>}
             <div className="flex justify-end space-x-2">
               <Button variant="secondary" onClick={onClose} disabled={pending}>{rejecting ? "Cancel" : "Keep Event"}</Button>
               {stale && !pending ? (

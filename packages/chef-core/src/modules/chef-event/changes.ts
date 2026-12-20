@@ -47,10 +47,10 @@ export type PendingChange = {
 };
 
 /** True when the change was already made; false when it may be written now; throws when it may not. */
-export function alreadyChanged(event: Row, revision: string, { expectedRevision, outcome }: PendingChange): boolean {
+export function alreadyChanged(event: Row, revision: string, { expectedRevision, outcome }: PendingChange, conflict = EVENT_CHANGED): boolean {
   const ending = outcome.status === 'cancelled';
   if ((ending || isChangeable(event)) && hasValues(event, outcome)) return true;
-  if (revision !== expectedRevision) throw new MedusaError(MedusaError.Types.CONFLICT, EVENT_CHANGED);
+  if (revision !== expectedRevision) throw new MedusaError(MedusaError.Types.CONFLICT, conflict);
   if (!isChangeable(event)) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'Only a pending request can be changed.');
   return false;
 }

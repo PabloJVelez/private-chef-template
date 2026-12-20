@@ -74,5 +74,7 @@ export async function confirmReschedule(container: Container, command: Reschedul
 /** Whether a confirmation whose answer was lost was saved. Reads only. */
 export async function recoverReschedule(container: Container, command: RescheduleCommand) {
   const { event, revision } = await events(container).readRevisedEvent(command.eventId);
-  return { event, revision, saved: alreadyChanged(event, revision, changeOf(command)) };
+  // The first move may have succeeded and been superseded. The current row cannot prove its history.
+  const conflict = 'This request changed since the preview. We cannot verify the earlier move. Check the current time before rescheduling.';
+  return { event, revision, saved: alreadyChanged(event, revision, changeOf(command), conflict) };
 }

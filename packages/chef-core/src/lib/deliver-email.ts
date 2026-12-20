@@ -8,12 +8,17 @@ import { chefEmailSettings, type ChefEmailSettings } from './request-emails';
 type Container = { resolve: (key: string) => any };
 type Message = { data: Record<string, any>; [field: string]: unknown };
 
+// Returning would record a successful delivery. These jobs must not run again.
+export function stopDelivery(reason: string): never {
+  throw Object.assign(new Error(reason), { name: 'UnrecoverableError' });
+}
+
 export async function deliverEmail(
   container: Container,
   key: string,
   compose: (settings: ChefEmailSettings) => Promise<Message>,
-  /** Applied to a stored message too. */
-  redact: (message: Message) => Message = (message) => message,
+  /** Last eligibility and privacy checks, including on a stored retry. */
+  prepare: (message: Message) => Message | Promise<Message> = (message) => message,
 ) {
   const notifications = container.resolve(Modules.NOTIFICATION);
   const [existing] = await notifications.listNotifications({ idempotency_key: key }, { take: 1 });
@@ -27,7 +32,7 @@ export async function deliverEmail(
   if (!settings) {
     // An operator stopped sending after this message was queued. A return would record a delivery
     // receipt; an ordinary error could send it later. Stop this one job, not the other recipients.
-    throw Object.assign(new Error('Email is off: stopped delivery of a queued request email'), { name: 'UnrecoverableError' });
+    stopDelivery('Email is off: stopped delivery of a queued request email');
   }
   const message = existing
     ? {
@@ -39,5 +44,5 @@ export async function deliverEmail(
         idempotency_key: existing.idempotency_key,
       }
     : await compose(settings);
-  await notifications.createNotifications(redact(message));
+  await notifications.createNotifications(await prepare(message));
 }

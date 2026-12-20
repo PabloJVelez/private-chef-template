@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react"
 import { useForm } from "react-hook-form"
 import { Button, Input, Label, Select, Switch, Tabs, Text, Textarea, toast } from "@medusajs/ui"
 import { eventChanges, type EventChanges } from "../../../../lib/chef-event-changes"
@@ -42,6 +42,7 @@ const TAB_FIELDS: Record<string, Name[]> = {
 const differing = (from: Values, to: Values) => (Object.keys(from) as Name[]).filter((name) => from[name] !== to[name])
 
 interface ChefEventEditFormProps {
+  onEndBlockedChange: (blocked: boolean) => void
   chefEvent: AdminRevisedChefEventDTO
   marketingTabExtra: ReactNode
   menuTabExtra: ReactNode
@@ -54,7 +55,7 @@ interface ChefEventEditFormProps {
  * The draft belongs to the revision it was started from. When the event changes elsewhere the draft stays on screen,
  * cannot be saved over the newer version, and is dropped only when the chef loads that version.
  */
-export const ChefEventEditForm = ({ chefEvent, marketingTabExtra, menuTabExtra }: ChefEventEditFormProps) => {
+export const ChefEventEditForm = ({ chefEvent, onEndBlockedChange, marketingTabExtra, menuTabExtra }: ChefEventEditFormProps) => {
   const [tab, setTab] = useState("general")
   const [rescheduling, setRescheduling] = useState(false)
   const [base, setBase] = useState(chefEvent)
@@ -64,6 +65,10 @@ export const ChefEventEditForm = ({ chefEvent, marketingTabExtra, menuTabExtra }
   const changed = differing(valuesOf(base), values)
   const dirty = changed.length > 0
   const stale = chefEvent.revision !== base.revision
+  // Reject and Cancel are in the page header. Neither may silently drop a draft
+  // or use a different recipient while a save is still in progress.
+  const blocked = dirty || stale || update.isPending
+  useLayoutEffect(() => onEndBlockedChange(blocked), [blocked, onEndBlockedChange])
 
   const load = (event: AdminRevisedChefEventDTO) => {
     setBase(event)
@@ -74,7 +79,7 @@ export const ChefEventEditForm = ({ chefEvent, marketingTabExtra, menuTabExtra }
     // Nothing typed, or the newer version already holds everything typed (a save whose answer was lost)
     const latest = valuesOf(chefEvent)
     if (changed.every((name) => latest[name] === values[name])) load(chefEvent)
-  }, [chefEvent.revision])
+  }, [chefEvent.revision, dirty])
 
   const menusQuery = useAdminListMenus({ limit: 100 })
   const menus = (menusQuery.data?.menus ?? []).filter((m) => m.status === "active" || m.id === base.templateProductId)
@@ -151,7 +156,7 @@ export const ChefEventEditForm = ({ chefEvent, marketingTabExtra, menuTabExtra }
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <Button type="button" size="small" variant="secondary" disabled={dirty || !base.experience_type_id} onClick={() => setRescheduling(true)}>Reschedule</Button>
+            <Button type="button" size="small" variant="secondary" disabled={blocked || !base.experience_type_id} onClick={() => setRescheduling(true)}>Reschedule</Button>
             {dirty ? <Text size="small" className="text-ui-fg-subtle">Save or discard your edits to reschedule.</Text>
               : !base.experience_type_id ? <Text size="small" className="text-ui-fg-subtle">This older request has no catalog experience, so its time cannot be checked.</Text> : null}
           </div>

@@ -33,6 +33,7 @@ const ChefEventDetailBreadcrumb = (props: UIMatch<unknown>) => {
 const ChefEventDetailPage = () => {
   const { id } = useParams<{ id: string }>()
   const { data: chefEvent, isLoading } = useAdminRetrieveChefEvent(id!)
+  const [endBlocked, setEndBlocked] = useState(false)
   const [ending, setEnding] = useState<"reject" | "cancel" | null>(null)
 
   if (isLoading) {
@@ -65,11 +66,12 @@ const ChefEventDetailPage = () => {
           </Badge>
         </div>
         {isPending && (
-          <div className="flex space-x-2">
-            <Button variant="secondary" size="small" onClick={() => setEnding("cancel")}>
+          <div className="flex items-center gap-2">
+            {endBlocked && <span className="text-sm text-ui-fg-subtle">Save or discard edits before ending the request.</span>}
+            <Button variant="secondary" size="small" disabled={endBlocked} onClick={() => setEnding("cancel")}>
               Cancel Event
             </Button>
-            <Button variant="danger" size="small" onClick={() => setEnding("reject")}>
+            <Button variant="danger" size="small" disabled={endBlocked} onClick={() => setEnding("reject")}>
               Reject Event
             </Button>
           </div>
@@ -79,6 +81,7 @@ const ChefEventDetailPage = () => {
       <div className="p-6 space-y-6">
         <Body
           key={chefEvent.id}
+          onEndBlockedChange={setEndBlocked}
           chefEvent={chefEvent}
           marketingTabExtra={<AttributionDetails attribution={chefEvent.attribution} />}
           menuTabExtra={
@@ -87,6 +90,7 @@ const ChefEventDetailPage = () => {
         />
       </div>
 
+      {/* Block opening on unsaved edits, but keep an open decision pinned to its original revision. */}
       {isPending && ending && <EndEventModal action={ending} chefEvent={chefEvent} onClose={() => setEnding(null)} />}
     </Container>
   )
