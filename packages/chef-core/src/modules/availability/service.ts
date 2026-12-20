@@ -28,13 +28,12 @@ export default class AvailabilityModuleService extends MedusaService({
     // chef-core (two-chef pilot) change from apps/medusa: `updated_at` is a bound timestamp instead of `now()`,
     // which CF-Medusa's SQLite runtime does not provide (evidence: "no such function: now"). Postgres accepts the
     // bound ISO-8601 value for timestamptz, so the statement behaves the same on both.
-    const [saved] = await context.transactionManager!.execute(
+    await context.transactionManager!.execute(
       `insert into availability_setting (id, timezone, weekly, overrides, google_mode, notice_rules)
        values ('chef-default', ?, ?::jsonb, ?::jsonb, ?, ?::jsonb)
        on conflict (id) do update set timezone = excluded.timezone,
          weekly = excluded.weekly, overrides = excluded.overrides,
-         google_mode = excluded.google_mode, notice_rules = coalesce(excluded.notice_rules, availability_setting.notice_rules), updated_at = ?, deleted_at = null
-       returning *`,
+         google_mode = excluded.google_mode, notice_rules = coalesce(excluded.notice_rules, availability_setting.notice_rules), updated_at = ?, deleted_at = null`,
       [
         settings.timezone,
         JSON.stringify(settings.weekly),
@@ -44,6 +43,8 @@ export default class AvailabilityModuleService extends MedusaService({
         new Date().toISOString(),
       ],
     );
-    return saved as Settings & { id: string };
+    // Read through the module: on SQLite `returning *` gives the JSON columns as text, not as the saved values.
+    const [saved] = await this.listAvailabilitySettings({ id: 'chef-default' }, {}, context);
+    return saved as unknown as Settings & { id: string };
   }
 }
