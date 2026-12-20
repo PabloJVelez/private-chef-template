@@ -8,6 +8,7 @@ import { useMemo, type FC } from 'react';
 
 export interface EventTypeSelectorProps {
   experienceTypes?: StoreExperienceTypeDTO[];
+  onChoose: (id: string) => void;
   className?: string;
 }
 
@@ -116,7 +117,7 @@ function findOptionByEncodedValue(options: NormalizedOption[], encoded: string):
   return undefined;
 }
 
-export const EventTypeSelector: FC<EventTypeSelectorProps> = ({ experienceTypes = [], className }) => {
+export const EventTypeSelector: FC<EventTypeSelectorProps> = ({ experienceTypes = [], onChoose, className }) => {
   const { watch, setValue } = useFormContext<EventRequestFormData>();
   const experienceTypeId = watch('experienceTypeId');
   const eventType = watch('eventType');
@@ -132,8 +133,7 @@ export const EventTypeSelector: FC<EventTypeSelectorProps> = ({ experienceTypes 
       if (id && options.some((o) => o.apiId === id)) {
         return `exp:${id}`;
       }
-      const fallback = options.find((o) => o.isMostPopular) || options[0];
-      return encodeSelectValue(fallback);
+      return '';
     }
     return `wf:${(eventType as LegacyWorkflowKey) || 'plated_dinner'}`;
   }, [options, isCatalogMode, experienceTypeId, eventType]);
@@ -153,6 +153,7 @@ export const EventTypeSelector: FC<EventTypeSelectorProps> = ({ experienceTypes 
 
   const applySelection = (opt: NormalizedOption) => {
     if (opt.apiId) {
+      onChoose(opt.apiId);
       setValue('eventType', opt.name, { shouldValidate: true, shouldDirty: true, shouldTouch: true });
       setValue('experienceTypeId', opt.apiId, {
         shouldValidate: true,
@@ -190,10 +191,12 @@ export const EventTypeSelector: FC<EventTypeSelectorProps> = ({ experienceTypes 
           <div>
             <label className="block text-sm font-medium text-primary-900 mb-3">Experience Type</label>
             <select
+              aria-label="Experience Type"
               value={selectValue}
               onChange={(e) => handleSelectChange(e.target.value)}
               className="w-full px-4 py-3 border-2 rounded-lg focus:ring-2 focus:ring-accent-500 focus:border-accent-500 border-gray-300"
             >
+              {isCatalogMode && !selectValue && <option value="" disabled>Choose an experience</option>}
               {options.map((opt) => (
                 <option key={encodeSelectValue(opt)} value={encodeSelectValue(opt)}>
                   {opt.name}

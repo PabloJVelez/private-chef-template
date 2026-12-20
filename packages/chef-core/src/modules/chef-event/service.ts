@@ -2,8 +2,8 @@ import {
   scheduleSnapshot, scheduleReceipt, commitScheduleEdit, type ScheduleEditInput,
 } from './schedule-edit';
 import type { z } from '@medusajs/framework/zod';
-import type { calendarQuery } from '../../lib/chef-workspace/query';
-import { summaryFields, type PrivateEventRead } from '../../lib/chef-workspace/private-event';
+import { eventFilters, type calendarQuery } from '../../lib/chef-workspace/query';
+import { DEFAULT_DISPLAY_MINUTES, summaryFields, type PrivateEventRead } from '../../lib/chef-workspace/private-event';
 import { createHash, randomUUID } from 'node:crypto';
 import { AcceptanceAttempt } from './models/acceptance-attempt';
 import type { Context } from '@medusajs/framework/types';
@@ -25,6 +25,9 @@ import { submissionMatches, type SubmissionCandidate } from './submission';
 export const CHEF_EVENT_REQUEST_EVENTS = ['chef-event.requested', 'google-calendar.sync-requested'] as const;
 /** Bounded delivery attempts for those events (the event bus default is a single attempt), with exponential backoff. */
 export const CHEF_EVENT_REQUEST_ATTEMPTS = 5;
+
+/** Rows per read of the calendar. */
+const CALENDAR_PAGE = 1000;
 
 /** A stored request answering a copy of its submission, or a conflict when the key was used for another one. */
 export function replayOrConflict(existing: any, candidate: SubmissionCandidate) {
@@ -146,53 +149,46 @@ class ChefEventModuleService extends MedusaService({
       where id = ? and input = ?::jsonb and google_sync = 'unknown'`, [state, input.operationId, JSON.stringify(input)]);
   }
 
-  /** Read only, bounded to display intervals. SQL is needed for per-row duration overlap. */
+  /**
+   * Requests whose display interval touches [query.start, query.end), oldest first: at most `limit` of them. An
+   * interval is half open and an unknown duration shows as 60 minutes; a zero duration is a point.
+   *
+   * Medusa's own list API reads a superset (a row's end depends on its duration, so the lower bound is the range's
+   * start minus the longest duration), and the exact overlap is decided here. The template's version was raw
+   * PostgreSQL (`interval` arithmetic, `set local statement_timeout`) comparing the query's text dates, which on
+   * SQLite would compare them as text: an offset such as `-08:00` has to become an instant first.
+   */
   @InjectManager()
   async readCalendarEvents(
     query: z.infer<typeof calendarQuery>,
     limit: number,
     @MedusaContext() context: Context<EntityManager> = {},
   ): Promise<PrivateEventRead[]> {
-    return this.readCalendarEvents_(query, limit, context);
-  }
-
-  @InjectTransactionManager()
-  protected async readCalendarEvents_(
-    query: z.infer<typeof calendarQuery>,
-    limit: number,
-    @MedusaContext() context: Context<EntityManager> = {},
-  ): Promise<PrivateEventRead[]> {
-    const manager = context.transactionManager!;
-    await manager.execute(`set local statement_timeout = '5s'`);
-    const where = [
-      'deleted_at is null',
-      '"requestedDate" < ?',
-      // A zero-duration legacy event is a point; otherwise intervals are half open.
-      `("requestedDate" + coalesce("estimatedDuration", 60) * interval '1 minute' > ?
-        or ("estimatedDuration" = 0 and "requestedDate" >= ?))`,
-    ];
-    const params: unknown[] = [query.end, query.start, query.start];
-    const statuses = query.statuses?.length ? query.statuses : query.status && query.status !== 'all' ? [query.status] : [];
-    if (statuses.length) {
-      where.push(`status in (${statuses.map(() => '?').join(',')})`);
-      params.push(...statuses);
-    }
-    if (query.eventType && query.eventType !== 'all') {
-      where.push('"eventType" = ?'); params.push(query.eventType);
-    }
-    if (query.locationType && query.locationType !== 'all') {
-      where.push('"locationType" = ?'); params.push(query.locationType);
-    }
-    if (query.q) {
-      where.push('("firstName" ilike ? or "lastName" ilike ? or "eventType" ilike ?)');
-      const search = '%' + query.q.replace(/[\\%_]/g, '\\$&') + '%';
-      params.push(search, search, search);
-    }
-    return manager.execute(
-      `select ${summaryFields.map(field => '"' + field + '"').join(',')} from chef_event
-       where ${where.join(' and ')} order by "requestedDate", id limit ?`,
-      [...params, limit],
+    const start = Date.parse(query.start);
+    const end = Date.parse(query.end);
+    const filters = eventFilters(query);
+    const before = { $lt: new Date(end) };
+    const [longest] = await this.listChefEvents(
+      { ...filters, requestedDate: before, estimatedDuration: { $gt: DEFAULT_DISPLAY_MINUTES } },
+      { select: ['id', 'estimatedDuration'], order: { estimatedDuration: 'DESC' }, take: 1 },
+      context,
     );
+    const earliest = new Date(start - Number(longest?.estimatedDuration ?? DEFAULT_DISPLAY_MINUTES) * 60000);
+    const events: PrivateEventRead[] = [];
+    for (let skip = 0; events.length < limit; skip += CALENDAR_PAGE) {
+      const page = (await this.listChefEvents(
+        { ...filters, requestedDate: { ...before, $gte: earliest } },
+        { select: [...summaryFields], order: { requestedDate: 'ASC', id: 'ASC' }, skip, take: CALENDAR_PAGE },
+        context,
+      )) as PrivateEventRead[];
+      events.push(...page.filter((event) => {
+        const from = new Date(event.requestedDate!).getTime();
+        const minutes = Number(event.estimatedDuration ?? DEFAULT_DISPLAY_MINUTES);
+        return minutes === 0 ? from >= start : from + minutes * 60000 > start;
+      }));
+      if (page.length < CALENDAR_PAGE) break;
+    }
+    return events.slice(0, limit);
   }
 
   @InjectManager()

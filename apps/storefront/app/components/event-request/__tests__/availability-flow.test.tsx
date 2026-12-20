@@ -1,4 +1,5 @@
 import React from 'react';
+import type { StoreMenuDTO } from '@libs/util/server/data/menus.server';
 import { TextEncoder, TextDecoder } from 'util';
 // Router requires these in jsdom.
 Object.assign(globalThis, { TextEncoder, TextDecoder });
@@ -48,17 +49,25 @@ beforeEach(() => {
   HTMLElement.prototype.scrollTo = jest.fn();
 });
 afterEach(cleanup);
-function builder(experienceTypes = [experience]) {
+const menu: StoreMenuDTO = {
+  id: 'menu', name: 'Market menu', courses: [], menu_experience_prices: [], allow_tbd_pricing: true,
+  created_at: '2026-01-01', updated_at: '2026-01-01',
+};
+function builder(
+  experienceTypes = [experience],
+  menus: StoreMenuDTO[] = [menu],
+  prefill: { menuId?: string; experienceTypeId?: string; eventType?: string } = { menuId: 'menu' },
+) {
   const router = createMemoryRouter(
     [
       {
         path: '/request',
         element: (
           <EventRequestForm
-            menus={[]}
+            menus={menus}
             experienceTypes={experienceTypes}
             initialValues={{
-              menuId: 'menu',
+              ...prefill,
               firstName: 'A',
               lastName: 'B',
               email: 'a@example.com',
@@ -152,6 +161,80 @@ test('calendar arrow keys skip unavailable dates', async () => {
   fireEvent.keyDown(first, { key: 'ArrowRight' });
   expect(document.activeElement).toBe(screen.getByRole('button', { name: '2026-11-03, available' }));
 });
+
+test('a stale menu id cannot advance without an offered menu', () => {
+  builder([experience], []);
+  expect(screen.getByRole('button', { name: 'Next Step' }).disabled).toBe(true);
+});
+
+const lunch = { ...experience, id: 'lunch', name: 'Lunch', is_featured: false };
+const special: StoreMenuDTO = {
+  ...menu, id: 'special', name: 'Lunch only', allow_tbd_pricing: false,
+  menu_experience_prices: [{
+    id: 'price', menu_id: 'special', experience_type_id: lunch.id, price_per_person: 6500,
+    created_at: '2026-01-01', updated_at: '2026-01-01',
+  }],
+};
+
+test('an automatic default can follow a menu change when the guest has not picked an experience', async () => {
+  const view = builder([experience, lunch], [menu, special]);
+  fireEvent.click(screen.getByRole('button', { name: /Lunch only/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Experience Type/ }));
+  await waitFor(() => expect(view.container.querySelector('input[name=experienceTypeId]').value).toBe('lunch'));
+  expect(screen.queryByRole('option', { name: /Dinner/ })).toBeNull();
+  expect(screen.getByRole('combobox').value).toBe('exp:lunch');
+  expect(screen.getByRole('button', { name: 'Next Step' }).disabled).toBe(false);
+});
+
+test('an experience-only link initially selects a compatible menu, not the first incompatible one', async () => {
+  const view = builder([experience, lunch], [special, menu], { experienceTypeId: experience.id });
+  await waitFor(() => expect(view.container.querySelector('input[name=menuId]').value).toBe(menu.id));
+  expect(view.container.querySelector('input[name=experienceTypeId]').value).toBe(experience.id);
+  expect(screen.getByRole('button', { name: 'Next Step' }).disabled).toBe(false);
+});
+
+test.each(['linked', 'manual'])('a %s experience cannot silently change when switching menus', async (source) => {
+  const prefill = source === 'linked' ? { experienceTypeId: experience.id } : { menuId: menu.id };
+  const view = builder([experience, lunch], [menu, special], prefill);
+  if (source === 'manual') {
+    fireEvent.click(screen.getByRole('button', { name: /^Experience Type/ }));
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'exp:lunch' } });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'exp:exp' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Experience Type/ }));
+  }
+  fireEvent.click(screen.getByRole('button', { name: /Lunch only/ }));
+  expect(screen.getByRole('alert').textContent).toContain('Dinner');
+  expect(screen.getByRole('button', { name: /^Experience Type/ }).getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('combobox').value).toBe('');
+  expect(view.container.querySelector('input[name=experienceTypeId]').value).toBe('');
+  expect(screen.getByRole('button', { name: 'Next Step' }).disabled).toBe(true);
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'exp:lunch' } });
+  expect(screen.queryByRole('alert')).toBeNull();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Next Step' }).disabled).toBe(false));
+  expect(view.container.querySelector('input[name=experienceTypeId]').value).toBe(lunch.id);
+});
+
+test('returning to a compatible menu restores the guest choice but not a previous arrival', async () => {
+  const view = builder([experience, lunch], [menu, special], { menuId: menu.id, experienceTypeId: experience.id });
+  await schedule();
+  fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+  fireEvent.click(screen.getByRole('button', { name: /Lunch only/ }));
+  expect(screen.getByRole('button', { name: 'Next Step' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: /Market menu/ }));
+  await waitFor(() => expect(view.container.querySelector('input[name=experienceTypeId]').value).toBe(experience.id));
+  expect(view.container.querySelector('input[name=slotStart]').value).toBe('');
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test.each([{ experienceTypeId: 'exp' }, { experienceTypeId: 'removed' }, { eventType: 'plated_dinner' }])(
+  'a stale menu link (%j) requires an explicit choice even if there is only one alternative',
+  (link) => {
+    builder([experience, lunch], [special], { ...link, menuId: special.id });
+    expect(screen.getByRole('alert').textContent).toContain(special.name);
+    expect(screen.getByRole('combobox').value).toBe('');
+    expect(screen.getByRole('button', { name: 'Next Step' }).disabled).toBe(true);
+  },
+);
 
 test('changing the experience invalidates the prior arrival', async () => {
   const view = builder([experience, { ...experience, id: 'other', name: 'Lunch', is_featured: false }]);

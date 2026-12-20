@@ -203,10 +203,7 @@ export const MenuTemplate: FC<MenuTemplateProps> = ({ menu, experienceTypes, cla
         </p>
         <ActionList
           actions={[
-            {
-              label: 'Request This Menu',
-              url: `/request?menu=${menu.id}`,
-            },
+            ...(experienceTypes.length ? [{ label: 'Request This Menu', url: `/request?menu=${menu.id}` }] : []),
             {
               label: 'Browse Other Menus',
               url: '/menus',

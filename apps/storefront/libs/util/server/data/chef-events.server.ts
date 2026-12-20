@@ -60,6 +60,9 @@ export interface StoreCreateChefEventDTO {
   submission_key?: string;
 }
 
+/** The menu or experience is no longer offered. */
+export class ChefEventSelectionError extends Error {}
+
 /** The submission key was already used for a different request (the API's 409). */
 export class ChefEventSubmissionConflictError extends Error {
   override name = 'ChefEventSubmissionConflictError';
@@ -117,6 +120,9 @@ export const createChefEventRequest = async (
         throw error;
       }
 
+      if (response.status === 400 && responseData.code === 'menu_option_unavailable') {
+        throw new ChefEventSelectionError(responseData.message);
+      }
       if (response.status === 409) throw new ChefEventSubmissionConflictError(responseData.message || 'Submission conflict');
 
       // Handle other errors
@@ -130,7 +136,7 @@ export const createChefEventRequest = async (
       throw error;
     }
     if (isMedusaTransportError(error)) throw error;
-    if (error instanceof Error && error.name === 'ChefEventSubmissionConflictError') throw error;
+    if (error instanceof ChefEventSelectionError || error instanceof ChefEventSubmissionConflictError) throw error;
 
     // Wrap other errors
     throw new Error(

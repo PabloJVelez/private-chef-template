@@ -3,7 +3,7 @@ import { Container } from '@app/components/common/container';
 import { MenuTemplate } from '@app/templates/MenuTemplate';
 import { fetchMenuById } from '@libs/util/server/data/menus.server';
 import { fetchExperienceTypes } from '@libs/util/server/data/experience-types.server';
-import { menuStartingPrice } from '@libs/util/menu-pricing';
+import { menuOffersExperience, menuStartingPrice } from '@libs/util/menu-pricing';
 import { getMergedPageMeta } from '@libs/util/page';
 import { type LoaderFunctionArgs, type MetaFunction, redirect } from 'react-router';
 import { useLoaderData } from 'react-router';
@@ -28,7 +28,7 @@ export const loader = async (args: LoaderFunctionArgs) => {
 
     return {
       menu: { ...menu, starting_price: menuStartingPrice(menu, failed ? null : experience_types) },
-      experienceTypes: experience_types.filter((t) => t.is_active),
+      experienceTypes: experience_types.filter((t) => t.is_active && menuOffersExperience(menu, t.id)),
       success: true,
     };
   } catch (error) {

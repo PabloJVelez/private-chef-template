@@ -1,5 +1,6 @@
 import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { z } from "@medusajs/framework/zod"
+import { containsText } from "../../../lib/chef-workspace/query"
 import { MENU_MODULE } from "../../../modules/menu"
 import { STOREFRONT_VISIBLE_MENU_STATUSES } from "../../../modules/menu/constants"
 
@@ -27,7 +28,7 @@ export async function GET(
         },
         ...(query.q ? {
           name: {
-            $ilike: `%${query.q}%`
+            $ilike: containsText(query.q)
           }
         } : {})
       },
