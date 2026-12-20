@@ -11,9 +11,7 @@ import type { ProviderSendNotificationDTO, ProviderSendNotificationResultsDTO } 
 import { renderEmail } from '../../emails/render';
 
 type ResendOptions = {
-  /** The API's origin. Always set by the app: there is no default, so an unfinished configuration reaches nobody. */
-  api_url: string;
-  api_key?: string;
+  api_key: string;
 };
 
 /** Other emails wait while one is being sent: an API that does not answer holds them for this long at most. */
@@ -27,8 +25,8 @@ export class ResendNotificationProviderService extends AbstractNotificationProvi
   }
 
   static validateOptions(options: Record<string, unknown>) {
-    if (!options.api_url) {
-      throw new MedusaError(MedusaError.Types.INVALID_DATA, 'Option `api_url` is required by the Resend provider.');
+    if (typeof options.api_key !== 'string' || !options.api_key.trim()) {
+      throw new MedusaError(MedusaError.Types.INVALID_DATA, 'Option `api_key` is required by the Resend provider.');
     }
   }
 
@@ -39,14 +37,15 @@ export class ResendNotificationProviderService extends AbstractNotificationProvi
     const { subject, reply_to, ...props } = (data ?? {}) as Record<string, unknown>;
     if (!from || !subject) throw new MedusaError(MedusaError.Types.INVALID_DATA, 'An email needs a sender and a subject');
 
-    const res = await fetch(new URL('/emails', this.options.api_url), {
+    const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       // a redirect is an unexpected answer, and is refused below (Workers have no `error` mode)
       redirect: 'manual',
       signal: AbortSignal.timeout(TIMEOUT_MS),
       headers: {
         'content-type': 'application/json',
-        ...(this.options.api_key ? { authorization: `Bearer ${this.options.api_key}` } : {}),
+        'user-agent': 'chef-core/0.0.1',
+        authorization: `Bearer ${this.options.api_key}`,
         ...(key ? { 'idempotency-key': key } : {}),
       },
       body: JSON.stringify({ from, to: [to], subject, html: renderEmail(template, props), ...(reply_to ? { reply_to } : {}) }),
