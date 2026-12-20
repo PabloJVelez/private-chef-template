@@ -114,6 +114,7 @@ export interface AdminChefEventsResponse {
 
 /** A new pending request. The server sets its status, price and duration. */
 export interface AdminCreateChefEventDTO {
+  expectedPricePerPerson: number
   slotStart?: string
   requestedDate: string
   requestedTime: string

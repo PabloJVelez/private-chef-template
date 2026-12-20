@@ -16,6 +16,8 @@ export type SubmissionCandidate = {
   exactStart: boolean;
   requestedTime: string;
   partySize: number;
+  depositPaid?: boolean;
+  expectedPricePerPerson?: number;
   experience_type_id?: string | null;
   templateProductId?: string | null;
   locationType: string;
@@ -36,7 +38,8 @@ function localDate(at: string | Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at));
 }
 
-/** Whether a stored request is what this submission would have created. Derived fields (price, display name) are not compared. */
+// Compare a reviewed Admin rate to the saved receipt, never to today's price.
+// Storefront submissions have no client price and omit the manual deposit flag.
 export function submissionMatches(existing: Record<string, any>, candidate: SubmissionCandidate): boolean {
   const sameDate = candidate.exactStart
     ? iso(existing.requestedDate) === iso(candidate.requestedDate)
@@ -45,6 +48,9 @@ export function submissionMatches(existing: Record<string, any>, candidate: Subm
     sameDate &&
     text(existing.requestedTime) === text(candidate.requestedTime) &&
     Number(existing.partySize) === Number(candidate.partySize) &&
+    Boolean(existing.depositPaid) === (candidate.depositPaid ?? false) &&
+    (candidate.expectedPricePerPerson === undefined ||
+      Math.round(Number(existing.totalPrice) * 100) === candidate.expectedPricePerPerson * candidate.partySize) &&
     text(existing.experience_type_id) === text(candidate.experience_type_id) &&
     text(existing.templateProductId) === text(candidate.templateProductId) &&
     text(existing.locationType) === text(candidate.locationType) &&

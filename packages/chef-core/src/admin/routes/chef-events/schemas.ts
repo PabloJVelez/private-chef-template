@@ -4,7 +4,7 @@ import { z } from "@medusajs/framework/zod"
 export const chefEventSchema = z.object({
   requestedDate: z.string().min(1, "Event date is required"),
   requestedTime: z.string().regex(/^([01]?[0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in HH:MM format"),
-  partySize: z.number({ error: "Party size is required" }).int().min(1, "Party size must be at least 1").max(50, "Party size cannot exceed 50"),
+  partySize: z.number({ error: "Party size is required" }).int().min(2, "Party size must be at least 2").max(50, "Party size cannot exceed 50"),
   experience_type_id: z.string().min(1, "Select an experience"),
   templateProductId: z.string().min(1, "Select a menu"),
   locationType: z.enum(["customer_location", "chef_location"]),
@@ -22,7 +22,7 @@ export type ChefEventFormValues = z.infer<typeof chefEventSchema>
 export const getDefaultChefEventValues = (): ChefEventFormValues => ({
   requestedDate: "",
   requestedTime: "",
-  partySize: 1,
+  partySize: 4,
   experience_type_id: "",
   templateProductId: "",
   locationType: "customer_location",

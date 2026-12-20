@@ -3,6 +3,7 @@ import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { Button, Input, Label, Select, Switch, Tabs, Text, Textarea } from "@medusajs/ui"
 import { chefEventSchema, getDefaultChefEventValues, locationTypeOptions, type ChefEventFormValues } from "../schemas"
+import { partySizeLimits } from "../../../../lib/party-size"
 import { useAdminArrivalTimes } from "../../../hooks/availability"
 import { useAdminListExperienceTypes } from "../../../hooks/experience-types"
 import { useAdminListMenuPricing, useAdminListMenus } from "../../../hooks/menus"
@@ -19,7 +20,7 @@ const FieldError = ({ children }: { children?: ReactNode }) =>
   children ? <p role="alert" className="text-ui-fg-error text-sm mt-1">{children}</p> : null
 
 interface ChefEventFormProps {
-  onSubmit: (data: AdminCreateChefEventDTO) => Promise<void>
+  onSubmit: (data: AdminCreateChefEventDTO) => Promise<"conflict" | undefined>
   isLoading?: boolean
   onCancel: () => void
 }
@@ -53,24 +54,40 @@ export const ChefEventForm = ({ onSubmit, isLoading = false, onCancel }: ChefEve
   const chosen = matching.find((slot) => slot.start === slotStart) ?? (matching.length === 1 ? matching[0] : undefined)
 
   const pricing = useAdminListMenuPricing(values.templateProductId)
-  const cents = pricing.data?.prices.find((p) => p.experience_type_id === values.experience_type_id)?.price_per_person ?? 0
-  const total = !values.templateProductId || !experience
-    ? "Select a menu and an experience"
-    : pricing.isError
-      ? "The price could not be loaded"
-      : !pricing.data
-        ? "Loading..."
-        : cents > 0
-          ? ((cents * (values.partySize || 0)) / 100).toFixed(2)
-          : pricing.data.allow_tbd_pricing
-            ? "To be confirmed"
-            : "This menu does not offer this experience"
+  const { min, max, message } = partySizeLimits(experience)
+  const validSize = Number.isInteger(values.partySize) && values.partySize >= min && values.partySize <= max
+  const selected = !!values.templateProductId && !!experience
+  const matrix = pricing.data
+  const row = Array.isArray(matrix?.prices)
+    ? matrix.prices.find((p) => p.experience_type_id === values.experience_type_id)
+    : undefined
+  const cents = row ? row.price_per_person : 0
+  const failed = pricing.isError || (!!matrix && (!Array.isArray(matrix.prices) || !Number.isSafeInteger(cents) || cents < 0))
+  const loading = pricing.isFetching || !matrix
+  const offered = cents > 0 || matrix?.allow_tbd_pricing === true
+  const ready = selected && validSize && !failed && !loading && offered
+  const preview = () => {
+    if (!selected) return "Select a menu and an experience"
+    if (!validSize) return message
+    if (failed) return "The price could not be loaded"
+    if (loading) return "Loading..."
+    if (!offered) return "This menu does not offer this experience"
+    return cents > 0 ? ((cents * values.partySize) / 100).toFixed(2) : "To be confirmed"
+  }
+  const total = preview()
 
   const set = (name: "experience_type_id" | "templateProductId" | "requestedTime", value: string) =>
     setValue(name, value, { shouldDirty: true, shouldValidate: true })
 
   const submit = handleSubmit(
-    (data) => onSubmit({ ...data, slotStart: chosen?.start, submission_key: submissionKey }),
+    async (data) => {
+      if (!ready || isLoading) return
+      const result = await onSubmit({
+        ...data, expectedPricePerPerson: cents, slotStart: chosen?.start, submission_key: submissionKey,
+      })
+      // Keep the draft and key. Refresh the displayed rate but never submit a changed price automatically.
+      if (result === "conflict") await pricing.refetch()
+    },
     // An error on a tab that is not open would look like a button that does nothing
     (invalid) => {
       const first = Object.keys(TAB_FIELDS).find((name) => TAB_FIELDS[name]!.some((field) => invalid[field]))
@@ -150,8 +167,9 @@ export const ChefEventForm = ({ onSubmit, isLoading = false, onCancel }: ChefEve
           <div className="grid grid-cols-2 gap-4">
             <div>
               <Label htmlFor="partySize">Party Size *</Label>
-              <Input id="partySize" type="number" min="1" max="50" {...register("partySize", { valueAsNumber: true })} />
+              <Input id="partySize" type="number" min={min} max={max} {...register("partySize", { valueAsNumber: true })} />
               <FieldError>{errors.partySize?.message}</FieldError>
+              {experience && <Text size="small" className="text-ui-fg-subtle">{message}</Text>}
             </div>
             <div>
               <Label htmlFor="experience-event-type">Experience / Event Type *</Label>
@@ -258,15 +276,26 @@ export const ChefEventForm = ({ onSubmit, isLoading = false, onCancel }: ChefEve
             </div>
             <div className="flex items-center space-x-2">
               <Switch id="depositPaid" checked={values.depositPaid} onCheckedChange={(checked) => setValue("depositPaid", checked)} />
-              <Label htmlFor="depositPaid">Deposit Paid</Label>
+              <div>
+                <Label htmlFor="depositPaid">Deposit Paid</Label>
+                <Text size="small" className="text-ui-fg-subtle">Records a deposit paid elsewhere. No payment is taken.</Text>
+              </div>
             </div>
           </div>
         </Tabs.Content>
       </Tabs>
 
-      <div className="flex justify-end space-x-2 pt-6 border-t">
+      <div className="flex items-center justify-end space-x-2 pt-6 border-t">
+        <div aria-live="polite" className="mr-auto text-sm text-ui-fg-subtle">
+          {tab !== "details" && (ready && cents > 0 ? <>Total: ${total}</> : total)}
+          {selected && failed && (
+            <button type="button" className="ml-2 underline" onClick={() => pricing.refetch()} disabled={pricing.isFetching}>
+              Retry pricing
+            </button>
+          )}
+        </div>
         <Button type="button" variant="secondary" onClick={onCancel} disabled={isLoading}>Cancel</Button>
-        <Button type="submit" isLoading={isLoading} disabled={isLoading}>Create Event</Button>
+        <Button type="submit" isLoading={isLoading} disabled={isLoading || !ready}>Create Event</Button>
       </div>
     </form>
   )

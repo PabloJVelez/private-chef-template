@@ -1,6 +1,7 @@
 import { MedusaError } from '@medusajs/framework/utils';
 import { MENU_MODULE } from '../modules/menu';
 import { STOREFRONT_VISIBLE_MENU_STATUSES } from '../modules/menu/constants';
+import { partySizeLimits } from '../lib/party-size';
 import { availableSlots, requireSlot } from '../lib/availability/query';
 import { createStep, createWorkflow, StepResponse, WorkflowResponse } from '@medusajs/framework/workflows-sdk';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
@@ -8,6 +9,7 @@ import { replayOrConflict } from '../modules/chef-event/service';
 import type { SubmissionCandidate } from '../modules/chef-event/submission';
 
 export const MENU_OPTION_UNAVAILABLE = 'menu_option_unavailable';
+export const PARTY_SIZE_UNAVAILABLE = 'party_size_unavailable';
 
 type CreateChefEventWorkflowInput = {
   slotStart?: string;
@@ -27,6 +29,8 @@ type CreateChefEventWorkflowInput = {
   notes?: string;
   attribution?: Record<string, unknown> | null;
   depositPaid?: boolean;
+  /** Required by Admin, not supplied by the public store. Compare only, never persist as input. */
+  expectedPricePerPerson?: number;
   specialRequirements?: string;
   estimatedDuration?: number;
   /** The storefront's key for this submission: one request per key (modules/chef-event/submission.ts). */
@@ -42,6 +46,8 @@ function candidateOf(input: CreateChefEventWorkflowInput, start?: string): Submi
     exactStart: Boolean(start ?? input.slotStart),
     requestedTime: input.requestedTime,
     partySize: input.partySize,
+    depositPaid: input.depositPaid ?? false,
+    expectedPricePerPerson: input.expectedPricePerPerson,
     experience_type_id: input.experience_type_id,
     templateProductId: input.templateProductId,
     locationType: input.locationType,
@@ -85,7 +91,12 @@ const createChefEventStep = createStep(
       experience_type_id: input.experience_type_id,
     });
     const cents = Number(price?.price_per_person ?? 0);
-    if (!Number.isFinite(cents) || cents < 0) throw new Error('The configured price could not be read');
+    if (!Number.isSafeInteger(cents) || cents < 0) throw new Error('The configured price could not be read');
+    // Replays have already returned above. Never silently replace a reviewed rate, including
+    // a switch between an explicit quote and a fixed price, on a new Admin submission.
+    if (input.expectedPricePerPerson !== undefined && input.expectedPricePerPerson !== cents) {
+      throw new MedusaError(MedusaError.Types.CONFLICT, 'The menu price changed. Review the updated total before submitting again.');
+    }
     if (cents === 0 && menu.allow_tbd_pricing !== true) {
       throw new MedusaError(
         MedusaError.Types.INVALID_DATA,
@@ -109,7 +120,11 @@ const createChefEventStep = createStep(
       canonicalStart,
     );
     if (input.requestedTime !== slot.time) throw invalid('Arrival time does not match the selected slot.');
-    const { slotStart, withoutNotifications, ...eventInput } = input;
+    const { min, max, message } = partySizeLimits(experience);
+    if (!Number.isInteger(input.partySize) || input.partySize < min || input.partySize > max) {
+      throw new MedusaError(MedusaError.Types.INVALID_DATA, message, PARTY_SIZE_UNAVAILABLE);
+    }
+    const { slotStart, withoutNotifications, expectedPricePerPerson, ...eventInput } = input;
     const notify = !withoutNotifications;
     const data = {
       ...eventInput,

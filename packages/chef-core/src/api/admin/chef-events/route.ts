@@ -8,6 +8,7 @@ import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { CHEF_EVENT_MODULE } from "../../../modules/chef-event"
 import type ChefEventModuleService from "../../../modules/chef-event/service"
 import { z } from "@medusajs/framework/zod"
+import { MedusaError } from "@medusajs/framework/utils"
 import { SUBMISSION_KEY } from "../../../modules/chef-event/submission"
 import { EXPERIENCE_TYPE_MODULE } from "../../../modules/experience-type"
 import type ExperienceTypeModuleService from "../../../modules/experience-type/service"
@@ -18,7 +19,9 @@ const createChefEventSchema = z.object({
   slotStart: z.string().datetime().optional(),
   requestedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Requested date must be YYYY-MM-DD"),
   requestedTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Time must be in HH:MM format"),
-  partySize: z.number().int().min(1).max(50),
+  partySize: z.number().int().min(2).max(50),
+  // The rate the chef saw, in cents (0 means an explicit quote). Never the source of the price.
+  expectedPricePerPerson: z.number().int().nonnegative(),
   experience_type_id: z.string().trim().min(1, "Select an experience before submitting."),
   templateProductId: z.string().trim().min(1, "Select a menu before submitting."),
   locationType: z.enum(["customer_location", "chef_location"]),
@@ -61,9 +64,16 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     .resolve<ExperienceTypeModuleService>(EXPERIENCE_TYPE_MODULE)
     .retrieveExperienceType(input.experience_type_id)
 
-  const { result } = await createChefEventWorkflow(req.scope).run({
-    input: { ...input, eventType: experience.name, withoutNotifications: true },
-  })
+  try {
+    const { result } = await createChefEventWorkflow(req.scope).run({
+      input: { ...input, eventType: experience.name, withoutNotifications: true },
+    })
 
-  res.status(result.replayed ? 200 : 201).json({ chefEvent: result.chefEvent })
+    res.status(result.replayed ? 200 : 201).json({ chefEvent: result.chefEvent })
+  } catch (error) {
+    // Medusa's generic 409 advises retrying with an Idempotency-Key. A changed price or a saved
+    // request needs a different action. Preserve the workflow's explanation, as the store route does.
+    if ((error as { type?: string } | null)?.type !== MedusaError.Types.CONFLICT) throw error
+    res.status(409).json({ type: MedusaError.Types.CONFLICT, message: (error as Error).message })
+  }
 }

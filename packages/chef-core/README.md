@@ -91,11 +91,14 @@ Differences in what a save does:
 
 - `status` can only be `pending` (the template's route accepted all four). The workflow refuses others too, and
   Medusa's run-a-workflow route refuses the workflow itself.
-- A price, duration or event name in the body is ignored.
-- Nothing is reserved, and **no event is recorded** (`withoutNotifications`): neither the guest nor the chef is told, also
-  not later, when handlers for those events exist. Whether a guest entered by the chef gets an acknowledgment is a
-  decision for the email phase.
-- The form sends a submission key, so a second click or a retry returns the first request.
+- Admin must send `expectedPricePerPerson` in cents (0 only for an explicitly allowed quote). The workflow derives
+  the actual price, duration and event name. A changed rate returns 409 before saving. Review the refreshed price
+  and submit again. A missing or failed price lookup cannot be treated as a quote.
+- Both entry paths require whole guest counts within 2 to 50 and the experience's own inclusive limits.
+- Nothing is reserved or charged. `depositPaid` only records a payment made elsewhere. No notification is queued
+  for Admin creation in this phase (`withoutNotifications`).
+- An identical retry with the same submission key returns the original receipt even if the menu price has since
+  changed. A different reviewed rate or deposit flag under a saved key conflicts instead of silently ignoring edits.
 
 ## Submission keys (one request per storefront submission)
 

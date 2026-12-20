@@ -105,7 +105,12 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
     [selectedMenu, experienceTypes],
   );
   const selectedExperience = form.watch('experienceTypeId');
-  const selectionOffered = offeredTypes.some((t) => t.id === selectedExperience);
+  const experience = offeredTypes.find((t) => t.id === selectedExperience);
+  const selectionOffered = !!experience;
+  const minGuests = configuredPricesOnly ? Math.max(2, experience?.min_party_size ?? 2) : 2;
+  const maxGuests = configuredPricesOnly ? Math.min(50, experience?.max_party_size ?? 50) : 50;
+  const partySize = form.watch('partySize');
+  const validSize = Number.isInteger(partySize) && partySize >= minGuests && partySize <= maxGuests;
 
   const needsChoice = !!selectedMenu && requestedId !== null && !offeredTypes.some((t) => t.id === requestedId);
 
@@ -187,8 +192,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
           selectionOffered &&
           !errors.eventType &&
           !!values.menuId &&
-          values.partySize >= 2 &&
-          values.partySize <= 50 &&
+          validSize &&
           !errors.partySize
         );
       case 2:
@@ -230,8 +234,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
       !!v.eventType &&
       selectionOffered &&
       !e.eventType &&
-      v.partySize >= 2 &&
-      v.partySize <= 50 &&
+      validSize &&
       !e.partySize;
     const step2Date =
       !!v.requestedDate &&
@@ -311,7 +314,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
               const v = form.getValues();
               const e = form.formState.errors;
               const isEventTypeComplete = !!v.eventType && selectionOffered && !e.eventType;
-              const isPartySizeComplete = v.partySize >= 2 && v.partySize <= 50 && !e.partySize;
+              const isPartySizeComplete = validSize && !e.partySize;
               const isMenuSelected = !!selectedMenu;
 
               return (
@@ -336,10 +339,20 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
 
                   {renderDisclosure({
                     key: `step1-guests-${currentStep}`,
-                    defaultOpen: false,
+                    defaultOpen: !validSize,
                     header: renderSectionHeader('Number of Guests', { complete: isPartySizeComplete }),
-                    children: <PartySizeSelector experienceTypes={experienceTypes} menus={menus} configuredPricesOnly={configuredPricesOnly} />,
+                    children: (
+                      <PartySizeSelector min={minGuests} max={maxGuests} experienceTypes={experienceTypes}
+                        menus={menus} configuredPricesOnly={configuredPricesOnly} />
+                    ),
                   })}
+                  {experience && !validSize && (
+                    <p role="alert" className="text-sm text-red-700">
+                      {minGuests > maxGuests
+                        ? 'No supported party size for this experience. Choose another experience.'
+                        : <>Choose between {minGuests} and {maxGuests} guests for this experience.</>}
+                    </p>
+                  )}
                 </>
               );
             })()}
@@ -500,7 +513,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
           method="post"
           className="space-y-8"
           onSubmit={(e) => {
-            // Don't prevent default - let remix-hook-form handle it
+            if (!validSize) e.preventDefault();
           }}
         >
           <input type="hidden" name="currentStep" value={currentStep} />

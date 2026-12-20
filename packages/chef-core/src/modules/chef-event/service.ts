@@ -34,7 +34,9 @@ export function replayOrConflict(existing: any, candidate: SubmissionCandidate) 
   if (!submissionMatches(existing, candidate)) {
     throw new MedusaError(
       MedusaError.Types.CONFLICT,
-      'This submission key was already used for a different request. Reload the form and submit again.',
+      candidate.expectedPricePerPerson === undefined
+        ? 'This submission key was already used for a different request. Reload the form and submit again.'
+        : 'A request was already saved with different details. No changes were made. Check the original in Events.',
     );
   }
   return existing;

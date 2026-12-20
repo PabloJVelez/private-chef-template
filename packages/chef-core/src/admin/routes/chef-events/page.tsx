@@ -24,6 +24,7 @@ const ChefEventsPage = () => {
         description: error instanceof Error ? error.message : 'There was an error creating the chef event. Please try again.',
         duration: 5000,
       });
+      if (error instanceof Error && 'status' in error && error.status === 409) return 'conflict' as const;
     }
   };
 

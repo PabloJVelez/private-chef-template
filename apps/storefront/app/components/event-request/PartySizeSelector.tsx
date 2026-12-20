@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { useFormContext } from 'react-hook-form';
 import type { EventRequestFormData } from '@app/routes/request._index';
 import {
@@ -13,23 +12,24 @@ import type { FC } from 'react';
 
 export interface PartySizeSelectorProps {
   className?: string;
+  min?: number;
+  max?: number;
   experienceTypes?: StoreExperienceTypeDTO[];
   menus?: StoreMenuDTO[];
   configuredPricesOnly?: boolean;
 }
 
 const PARTY_SIZE_PRESETS = [2, 4, 6, 8, 10, 12];
-const MIN_PARTY_SIZE = 2;
-const MAX_PARTY_SIZE = 50;
 
-export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, experienceTypes = [], menus = [], configuredPricesOnly = false }) => {
+export const PartySizeSelector: FC<PartySizeSelectorProps> = ({
+  className, min = 2, max = 50, experienceTypes = [], menus = [], configuredPricesOnly = false,
+}) => {
   const { watch, setValue, formState: { errors } } = useFormContext<EventRequestFormData>();
-  const partySize = watch('partySize') || 4;
+  const partySize = watch('partySize') ?? 4;
   const eventType = watch('eventType');
   const experienceTypeId = watch('experienceTypeId');
   const menuId = watch('menuId');
-  
-  const [inputValue, setInputValue] = useState(partySize.toString());
+  const validSize = Number.isInteger(partySize) && partySize >= min && partySize <= max;
 
   const getPrice = (): number | null => {
     if (!eventType && !experienceTypeId) return null;
@@ -48,32 +48,13 @@ export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, exper
   const menuAndExperienceSelected = !!((menuId || configuredPricesOnly) && experienceTypeId);
   const showTbdPricingCopy = menuAndExperienceSelected && price === null;
 
-  const handlePartySizeChange = (newSize: number) => {
-    if (newSize >= MIN_PARTY_SIZE && newSize <= MAX_PARTY_SIZE) {
-      setValue('partySize', newSize, { shouldValidate: true });
-      setInputValue(newSize.toString());
-    }
+  // Never keep a previous valid count in the form behind an invalid or empty input.
+  const handlePartySizeChange = (size: number) => {
+    setValue('partySize', size, { shouldValidate: true });
   };
 
-  const handleInputChange = (value: string) => {
-    setInputValue(value);
-    const numValue = parseInt(value);
-    if (!isNaN(numValue) && numValue >= MIN_PARTY_SIZE && numValue <= MAX_PARTY_SIZE) {
-      setValue('partySize', numValue, { shouldValidate: true });
-    }
-  };
-
-  const incrementSize = () => {
-    if (partySize < MAX_PARTY_SIZE) {
-      handlePartySizeChange(partySize + 1);
-    }
-  };
-
-  const decrementSize = () => {
-    if (partySize > MIN_PARTY_SIZE) {
-      handlePartySizeChange(partySize - 1);
-    }
-  };
+  const incrementSize = () => handlePartySizeChange(Math.max(min, Math.floor(partySize) + 1));
+  const decrementSize = () => handlePartySizeChange(Math.min(max, Math.ceil(partySize) - 1));
 
   const getEventTypeName = () => {
     return eventType ? getEventTypeDisplayName(eventType) : 'Selected Experience';
@@ -104,10 +85,10 @@ export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, exper
               <button
                 type="button"
                 onClick={decrementSize}
-                disabled={partySize <= MIN_PARTY_SIZE}
+                disabled={partySize <= min}
                 className={clsx(
                   "w-12 h-12 rounded-full border-2 flex items-center justify-center text-lg font-semibold transition-colors",
-                  partySize > MIN_PARTY_SIZE
+                  partySize > min
                     ? "border-accent-500 text-accent-600 hover:bg-accent-50"
                     : "border-gray-300 text-gray-400 cursor-not-allowed"
                 )}
@@ -118,10 +99,10 @@ export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, exper
               <div className="text-center">
                 <input
                   type="number"
-                  min={MIN_PARTY_SIZE}
-                  max={MAX_PARTY_SIZE}
-                  value={inputValue}
-                  onChange={(e) => handleInputChange(e.target.value)}
+                  min={min}
+                  max={max}
+                  value={partySize || ''}
+                  onChange={(e) => handlePartySizeChange(Number(e.target.value))}
                   className="w-20 text-center text-2xl font-bold text-primary-900 border-none bg-transparent focus:outline-none"
                 />
                 <p className="text-sm text-primary-600">guests</p>
@@ -130,10 +111,10 @@ export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, exper
               <button
                 type="button"
                 onClick={incrementSize}
-                disabled={partySize >= MAX_PARTY_SIZE}
+                disabled={partySize >= max}
                 className={clsx(
                   "w-12 h-12 rounded-full border-2 flex items-center justify-center text-lg font-semibold transition-colors",
-                  partySize < MAX_PARTY_SIZE
+                  partySize < max
                     ? "border-accent-500 text-accent-600 hover:bg-accent-50"
                     : "border-gray-300 text-gray-400 cursor-not-allowed"
                 )}
@@ -143,7 +124,7 @@ export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, exper
             </div>
             
             <p className="text-sm text-primary-600 mt-2 text-center">
-              Minimum {MIN_PARTY_SIZE} guests, maximum {MAX_PARTY_SIZE} guests
+              Minimum {min} guests, maximum {max} guests
             </p>
           </div>
 
@@ -151,7 +132,7 @@ export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, exper
           <div>
             <p className="text-sm font-medium text-primary-900 mb-3">Quick Selection:</p>
             <div className="flex flex-wrap gap-2">
-              {PARTY_SIZE_PRESETS.map((size) => (
+              {PARTY_SIZE_PRESETS.filter((n) => n >= min && n <= max).map((size) => (
                 <button
                   key={size}
                   type="button"
@@ -181,7 +162,7 @@ export const PartySizeSelector: FC<PartySizeSelectorProps> = ({ className, exper
       )}
 
       {/* Pricing display */}
-      {eventType && price != null && (
+      {validSize && eventType && price != null && (
         <div className="bg-accent-50 border border-accent-200 rounded-lg p-4">
           <div className="text-center">
             <h4 className="text-sm font-semibold text-accent-700 mb-2">
