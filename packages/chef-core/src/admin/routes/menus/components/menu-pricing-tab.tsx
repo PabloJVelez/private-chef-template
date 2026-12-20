@@ -27,8 +27,16 @@ interface PriceRow {
 }
 
 export const MenuPricingTab = ({ menuId }: MenuPricingTabProps) => {
-  const { data: pricingData, isLoading: pricingLoading } = useAdminListMenuPricing(menuId)
-  const { data: experienceTypesData, isLoading: experienceTypesLoading } = useAdminListExperienceTypes()
+  const pricing = useAdminListMenuPricing(menuId)
+  const pricingData = pricing.data
+  const experiences = useAdminListExperienceTypes()
+  const experienceTypesData = experiences.data
+  const ready =
+    pricing.isSuccess &&
+    experiences.isSuccess &&
+    Array.isArray(pricingData?.prices) &&
+    typeof pricingData.allow_tbd_pricing === "boolean" &&
+    Array.isArray(experienceTypesData?.experience_types)
   const upsertPricing = useAdminUpsertMenuPricingMutation(menuId)
 
   const [rows, setRows] = useState<PriceRow[]>([])
@@ -36,13 +44,13 @@ export const MenuPricingTab = ({ menuId }: MenuPricingTabProps) => {
   const [allowTbd, setAllowTbd] = useState(false)
 
   useEffect(() => {
-    if (pricingLoading || pricingData == null) return
+    if (!ready || !pricingData) return
     setAllowTbd(Boolean(pricingData.allow_tbd_pricing))
-  }, [pricingData?.allow_tbd_pricing, pricingLoading])
+  }, [pricingData?.allow_tbd_pricing, ready])
 
   useEffect(() => {
     setInitialized(false)
-  }, [menuId])
+  }, [menuId, ready])
 
   const experienceTypes = useMemo(() => {
     const list = experienceTypesData?.experience_types ?? []
@@ -50,11 +58,11 @@ export const MenuPricingTab = ({ menuId }: MenuPricingTabProps) => {
   }, [experienceTypesData])
 
   useEffect(() => {
-    if (initialized || experienceTypesLoading || pricingLoading) return
+    if (initialized || !ready || !pricingData) return
     if (!experienceTypes.length) return
 
     const priceMap = new Map(
-      (pricingData?.prices ?? []).map((p: any) => [p.experience_type_id, p])
+      pricingData.prices.map((p: any) => [p.experience_type_id, p])
     )
 
     const initial: PriceRow[] = experienceTypes.map((et: any) => {
@@ -69,7 +77,7 @@ export const MenuPricingTab = ({ menuId }: MenuPricingTabProps) => {
 
     setRows(initial)
     setInitialized(true)
-  }, [experienceTypes, pricingData, pricingLoading, experienceTypesLoading, initialized])
+  }, [experienceTypes, pricingData, ready, initialized])
 
   const handlePriceChange = (experienceTypeId: string, value: string) => {
     const cleaned = value.replace(/[^0-9.]/g, "")
@@ -81,6 +89,7 @@ export const MenuPricingTab = ({ menuId }: MenuPricingTabProps) => {
   }
 
   const handleSave = async () => {
+    if (!ready || !initialized || !pricingData) return
     const prices = rows
       .filter((r) => r.dollarValue.trim() !== "")
       .map((r) => ({
@@ -91,7 +100,7 @@ export const MenuPricingTab = ({ menuId }: MenuPricingTabProps) => {
 
     // The list is complete: the prices of experiences that are not shown here (inactive ones) stay in it
     const shown = new Set(rows.map((r) => r.experience_type_id))
-    for (const price of pricingData?.prices ?? []) {
+    for (const price of pricingData.prices) {
       if (!shown.has(price.experience_type_id)) {
         prices.push({ experience_type_id: price.experience_type_id, price_per_person: Number(price.price_per_person) })
       }
@@ -129,10 +138,30 @@ export const MenuPricingTab = ({ menuId }: MenuPricingTabProps) => {
     }
   }
 
-  if (pricingLoading || experienceTypesLoading) {
+  if (pricing.isPending || experiences.isPending) {
     return (
       <div className="p-6 text-center">
         <Text>Loading pricing data...</Text>
+      </div>
+    )
+  }
+
+  // Saving replaces the entire price list. A failed read is not an empty list.
+  if (!ready) {
+    return (
+      <div className="p-6 space-y-3">
+        <Text role="alert">Could not load pricing or experiences. Retry before making changes.</Text>
+        <Button
+          type="button"
+          variant="secondary"
+          disabled={pricing.isFetching || experiences.isFetching}
+          onClick={() => {
+            void pricing.refetch()
+            void experiences.refetch()
+          }}
+        >
+          Retry
+        </Button>
       </div>
     )
   }
@@ -216,7 +245,7 @@ export const MenuPricingTab = ({ menuId }: MenuPricingTabProps) => {
           type="button"
           variant="primary"
           onClick={handleSave}
-          disabled={upsertPricing.isPending}
+          disabled={!initialized || upsertPricing.isPending}
         >
           {upsertPricing.isPending ? "Saving..." : "Save Pricing"}
         </Button>
