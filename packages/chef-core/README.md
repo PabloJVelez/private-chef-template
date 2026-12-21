@@ -244,11 +244,15 @@ be connected.
   one it applies to, so late callbacks, refreshes and acceptances change nothing once it is replaced. A refresh keeps it.
 - **Sign-in.** Authorization code with PKCE (S256), scope `calendar.events.readonly` only, callback
   `<PUBLIC_URL origin>/admin/google-calendar/callback` (register it exactly). An attempt lasts 10 minutes and works once,
-  for the admin, origin and generation that started it. It is used up **before** the code is exchanged. A failed
+  for the admin, origin and generation that started it. It is used up **before** the code is exchanged. The deadline
+  still applies when the exchange finishes and in the transaction that stores the connection. A failed
   reconnect leaves the old connection as it was. The callback answers with a result word only, `no-store`, `no-referrer`.
 - **Commands.** Disconnect and the switch name the generation and the setting's revision the page showed. Both are
-  checked, under one lock, before the first write; anything outdated gets 409 and changes nothing. Connecting never
-  turns checks on.
+  checked, under one lock, before the first write, even with checks already off. Anything outdated gets 409 and
+  changes nothing. After a partial disconnect, reload the status before confirming again. Connecting never turns checks on.
+- **Restore.** Before reopening a copy, the operator must invalidate earlier credentials and attempts. A required
+  calendar with a missing or disconnected record is restored as needing attention, not silently treated as off.
+  Reconnect or explicitly turn checks off before accepting. A store restored with no connection and checks off stays off.
 - **Disconnect** turns checks off, then erases the credentials and all attempts. It does not revoke the grant at Google,
   which stores can share; Admin says so and links to the chef's Google account.
 - **Refresh.** One at a time, 5 seconds at most, never inside a transaction or the acceptance lock. `invalid_grant`

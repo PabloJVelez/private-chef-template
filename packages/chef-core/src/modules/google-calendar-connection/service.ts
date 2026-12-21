@@ -102,14 +102,14 @@ class GoogleCalendarConnectionModuleService extends MedusaService({ GoogleConnec
   protected async consumeAuthorization_(
     input: { stateHash: string; adminId: string; origin: string },
     @MedusaContext() context: Ctx = {},
-  ): Promise<{ id: string; expectedGeneration: string; codeVerifierEnc: string } | null> {
+  ): Promise<{ id: string; expectedGeneration: string; codeVerifierEnc: string; expiresAt: string } | null> {
     const at = now();
     const [row] = await this.run(context,
       `update chef_google_oauth_state set consumed_at = ?, updated_at = ?
        where state_hash = ? and admin_user_id = ? and origin = ? and consumed_at is null and expires_at > ? and expected_generation = ${CURRENT}
-       returning id, expected_generation, code_verifier_enc`,
+       returning id, expected_generation, code_verifier_enc, expires_at`,
       [at, at, input.stateHash, input.adminId, input.origin, at]);
-    return row ? { id: row.id, expectedGeneration: row.expected_generation, codeVerifierEnc: row.code_verifier_enc } : null;
+    return row ? { id: row.id, expectedGeneration: row.expected_generation, codeVerifierEnc: row.code_verifier_enc, expiresAt: row.expires_at } : null;
   }
 
   /** Ends an attempt that will store nothing. */
@@ -134,8 +134,9 @@ class GoogleCalendarConnectionModuleService extends MedusaService({ GoogleConnec
   protected async storeConnection_(input: any, @MedusaContext() context: Ctx = {}): Promise<boolean> {
     const at = now();
     const [attempt] = await this.run(context,
-      'delete from chef_google_oauth_state where id = ? and consumed_at is not null returning expected_generation', [input.attemptId]);
-    if (!attempt) return false;
+      'delete from chef_google_oauth_state where id = ? and consumed_at is not null returning expected_generation, expires_at', [input.attemptId]);
+    // Recheck in the same transaction as the write. Never commit a late exchange, even after a pause.
+    if (!attempt || !(Date.parse(attempt.expires_at) > Date.now())) return false;
     const stored = await this.run(context,
       `insert into chef_google_connection (id, generation, status, calendar_id, scope, admin_user_id, access_token_enc, access_token_expires_at, refresh_token_enc, last_error_code, created_at, updated_at)
        select ?, ?, 'active', 'primary', ?, ?, ?, ?, ?, null, ?, ? where ? = ${CURRENT}
@@ -208,24 +209,25 @@ class GoogleCalendarConnectionModuleService extends MedusaService({ GoogleConnec
   /**
    * After a store was restored from an earlier copy: that copy can hold credentials the chef has since removed, and a
    * valid attempt with the generation it expects. Drops both, and starts a new generation so that nothing begun before
-   * the restore matches. A connection comes back as needing attention, so required checks refuse instead of being skipped.
+   * the restore matches. Required checks need attention even if the copy lost the connection row.
    */
   @InjectManager()
-  async invalidateAfterRestore(generation: string, @MedusaContext() context: Ctx = {}) {
-    return this.invalidateAfterRestore_(generation, context);
+  async invalidateAfterRestore(generation: string, checksRequired: boolean, @MedusaContext() context: Ctx = {}) {
+    return this.invalidateAfterRestore_(generation, checksRequired, context);
   }
   @InjectTransactionManager()
-  protected async invalidateAfterRestore_(generation: string, @MedusaContext() context: Ctx = {}): Promise<{ status: string; attemptsRemoved: number }> {
+  protected async invalidateAfterRestore_(generation: string, checksRequired: boolean, @MedusaContext() context: Ctx = {}): Promise<{ status: string; attemptsRemoved: number }> {
     const at = now();
     const removed = await this.run(context, 'delete from chef_google_oauth_state returning id');
     const [row] = await this.run(context,
-      `insert into chef_google_connection (id, generation, status, calendar_id, created_at, updated_at) values (?, ?, 'disconnected', 'primary', ?, ?)
+      `insert into chef_google_connection (id, generation, status, calendar_id, last_error_code, created_at, updated_at)
+       values (?, ?, ?, 'primary', ?, ?, ?)
        on conflict (id) do update set generation = excluded.generation,
-         status = case when chef_google_connection.status = 'disconnected' then 'disconnected' else 'needs_attention' end,
-         last_error_code = case when chef_google_connection.status = 'disconnected' then null else 'restored' end,
-         access_token_enc = null, access_token_expires_at = null, refresh_token_enc = null, updated_at = excluded.updated_at
+         status = case when chef_google_connection.status = 'disconnected' then excluded.status else 'needs_attention' end,
+         last_error_code = case when chef_google_connection.status = 'disconnected' then excluded.last_error_code else 'restored' end,
+         access_token_enc = null, access_token_expires_at = null, refresh_token_enc = null, updated_at = excluded.updated_at, deleted_at = null
        returning status`,
-      [PRIMARY, generation, at, at]);
+      [PRIMARY, generation, checksRequired ? 'needs_attention' : 'disconnected', checksRequired ? 'restored' : null, at, at]);
     return { status: row.status, attemptsRemoved: removed.length };
   }
 

@@ -120,6 +120,12 @@ export async function finishGoogleSignIn(
     return error instanceof GoogleTokenError && error.reason === 'missing_access' ? 'access' : 'failed';
   }
   return locked(container, COMMANDS, async () => {
+    // The exchange or the wait for this lock may have outlasted the attempt.
+    // Stop before even normalizing the schedule of a legacy store.
+    if (!(Date.parse(attempt.expiresAt) > Date.now())) {
+      await service.endAuthorization(attempt.id);
+      return 'expired';
+    }
     const current = await service.readConnection();
     // Connecting never turns checks on: a store left at `required` without a connection (no checks) starts with them off.
     if (current.generation === attempt.expectedGeneration && (current.status === 'none' || current.status === 'disconnected')) {
@@ -146,15 +152,17 @@ export async function setGoogleChecks(container: Container, input: { enabled: bo
 
 /**
  * Checks off, then credentials and attempts erased. Stopped in between, the store is still connected with checks
- * visibly off, and Disconnect can be repeated. The grant at Google is left alone: other stores may share it.
+ * visibly off. Refresh the status before confirming again. Other stores may share the grant at Google.
  */
 export async function disconnectGoogle(container: Container, input: { expectedGeneration: string; expectedRevision: string | null }) {
   await locked(container, COMMANDS, async () => {
     const [current, setting] = await Promise.all([connections(container).readConnection(), availability(container).readGoogleMode()]);
-    if (current.generation !== input.expectedGeneration || (current.status !== 'active' && current.status !== 'needs_attention'))
+    // Even with checks already off, this command erases credentials and every pending sign-in.
+    if (current.generation !== input.expectedGeneration || (setting?.revision ?? null) !== input.expectedRevision ||
+        (current.status !== 'active' && current.status !== 'needs_attention'))
       throw conflict(GOOGLE_CHANGED);
     if (setting?.mode === 'required' &&
-        !(input.expectedRevision && (await availability(container).setGoogleMode({ mode: 'internal_only', expectedRevision: input.expectedRevision }))))
+        !(await availability(container).setGoogleMode({ mode: 'internal_only', expectedRevision: setting.revision })))
       throw conflict(GOOGLE_CHANGED);
     if (!(await connections(container).disconnectConnection({ expectedGeneration: input.expectedGeneration, generation: crypto.randomUUID() })))
       throw conflict(GOOGLE_CHANGED);
@@ -220,8 +228,8 @@ export function googleAccess(container: Container): GoogleAccess {
 /** Operator, before a store restored from an earlier copy is opened again (see invalidateAfterRestore). */
 export async function reconcileRestoredGoogle(container: Container) {
   return locked(container, COMMANDS, async () => {
-    const { status, attemptsRemoved } = await connections(container).invalidateAfterRestore(crypto.randomUUID());
     const setting = await availability(container).readGoogleMode();
+    const { status, attemptsRemoved } = await connections(container).invalidateAfterRestore(crypto.randomUUID(), setting?.mode === 'required');
     return { connection: status, attemptsRemoved, checks: setting?.mode ?? 'internal_only' };
   });
 }
