@@ -12,7 +12,13 @@ export type GoogleCalendarConnection = {
   version?: string | null
 }
 
-export type GoogleCalendarSyncMap = { connectionId: string; chefEventId: string; googleEventId: string }
+export type GoogleCalendarSyncMap = {
+  connectionId: string
+  /** Only a versioned map for the current connection can identify a copy to ignore. */
+  connectionVersion?: string | null
+  chefEventId: string
+  googleEventId: string
+}
 
 class GoogleCalendarConnectionModuleService {
   async getPrimaryConnection(): Promise<GoogleCalendarConnection | null> {

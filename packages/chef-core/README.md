@@ -214,11 +214,14 @@ Worker tests install a fake connection and answer with a synthetic Google.
 - **The read.** `events.list` with `singleEvents=true` (recurring series expanded), up to 20 pages of 250, an 8 second
   budget and 5 seconds per page, over the full occupied interval (preparation, travel and cleanup included). Only
   `id, status, transparency, eventType, start, end, extendedProperties/private` and the calendar's time zone are
-  requested: no titles, descriptions, locations or attendees. All-day items use the calendar's time zone. Cancelled,
+  requested: no titles, descriptions, locations or attendees. All-day items use the calendar's time zone. Timed items use their
+  explicit offset or an unambiguous local time in the supplied IANA zone. Missing zones, gaps and repeated hours
+  without an offset make the read incomplete. Cancelled,
   transparent and working-location items are free. Nothing from Google reaches the storefront or the logs (reason
   codes only).
 - **Copies of requests.** An item is ignored only if a sync record for a pending request (or the request under review)
-  names that item under the current connection and the item's private properties name the same request and connection.
+  names that item under the current connection and version, and the item's private properties match the app,
+  request, connection ID and version. Opaque copies with missing or stale ownership data still block.
   Any other overlapping item blocks, including a personal event over a copy.
 - **Browsing** is advisory: known busy times are hidden, even from a read that failed on a later page; an incomplete
   read hides nothing more and still offers the other times.

@@ -4,14 +4,14 @@
  * - a lookup that stops part-way (a failed page, a timeout, a bad item) is `incomplete`, and still returns the
  *   conflicts already read: a later failure never discards a known conflict;
  * - only a *verified* copy of a request this app wrote is ignored: its sync map names the current connection, and
- *   the event's own private properties name the same request and connection. A pending time span is never
+ *   the item's private properties match the app, request and connection version. A pending time span is never
  *   subtracted, so an unrelated personal event at the same time still blocks;
  * - it never throws for Google itself: the caller decides (advisory browsing, or a refusal before acceptance).
  *
  * Minimal reads only: recurring events expanded by Google (`singleEvents`), no summaries, descriptions, locations or
  * attendees requested, nothing logged but a reason code. With no connection nothing is requested at all.
  */
-import { DateTime } from 'luxon';
+import { DateTime, IANAZone } from 'luxon';
 import type GoogleCalendarConnectionModuleService from '../../modules/google-calendar-connection/service';
 import type { GoogleCalendarConnection } from '../../modules/google-calendar-connection/service';
 import type { Interval } from './slots';
@@ -61,11 +61,26 @@ type GoogleEvent = {
   extendedProperties?: { private?: Record<string, string> };
 };
 
-/** All-day items are dated in the calendar's own time zone; timed items carry their offset. */
+/** Never interpret a Google wall clock in the Worker's default zone. */
 function instant(value: GoogleTime | undefined, calendarZone: string) {
-  if (value?.dateTime) return DateTime.fromISO(value.dateTime, { setZone: true });
-  if (value?.date) return DateTime.fromISO(value.date, { zone: value.timeZone || calendarZone });
-  return DateTime.invalid('missing time');
+  if (!value) return null;
+  const { dateTime, date, timeZone } = value;
+  if (dateTime === undefined) {
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+    return DateTime.fromISO(date, { zone: calendarZone });
+  }
+  if (date !== undefined || typeof dateTime !== 'string') return null;
+  // Luxon also accepts non-RFC3339 values such as 24:00 or +37:67. Do not normalize them into a free slot.
+  const match = /^(\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.\d+)?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/i.exec(dateTime);
+  if (!match) return null;
+  // An explicit offset disambiguates even the repeated hour at the end of daylight saving.
+  if (match[2]) return DateTime.fromISO(dateTime, { setZone: true });
+  if (typeof timeZone !== 'string' || !IANAZone.isValidZone(timeZone)) return null;
+  const local = DateTime.fromISO(dateTime, { zone: timeZone });
+  // Luxon shifts nonexistent times forward and otherwise chooses one side of a fold.
+  if (!local.isValid || local.toISO({ includeOffset: false }).slice(0, 19) !== match[1].toUpperCase()
+      || local.getPossibleOffsets().length !== 1) return null;
+  return local;
 }
 
 /**
@@ -86,21 +101,23 @@ export async function readGoogleBusy(
   const deadline = Date.now() + deadlineMs;
 
   let token: string;
-  let copies: Map<string, string>;
+  const copies = new Map<string, string>();
   try {
     token = await service.accessToken(connection.id);
   } catch {
     return stop('token_unavailable');
   }
   try {
-    copies = new Map();
-    if (requests.size) {
+    // Reconnecting may reuse the connection ID. An unversioned or stale map proves nothing.
+    if (requests.size && connection.version) {
       const maps = await service.listGoogleCalendarSyncMaps(
-        { connectionId: connection.id, chefEventId: [...requests] },
+        { connectionId: connection.id, connectionVersion: connection.version, chefEventId: [...requests] },
         { take: requests.size },
       );
-      for (const map of maps)
-        if (map.connectionId === connection.id && requests.has(map.chefEventId)) copies.set(map.googleEventId, map.chefEventId);
+      for (const map of maps) {
+        if (map.connectionId === connection.id && map.connectionVersion === connection.version && requests.has(map.chefEventId))
+          copies.set(map.googleEventId, map.chefEventId);
+      }
     }
   } catch {
     return stop('mirror_lookup_failed');
@@ -130,20 +147,22 @@ export async function readGoogleBusy(
     } catch (error) {
       return stop((error as Error)?.name === 'TimeoutError' || (error as Error)?.name === 'AbortError' ? 'timeout' : 'provider_error');
     }
-    if (!Array.isArray(body.items) || typeof body.timeZone !== 'string') return stop('invalid_response');
+    if (!body || !Array.isArray(body.items) || typeof body.timeZone !== 'string' || !IANAZone.isValidZone(body.timeZone))
+      return stop('invalid_response');
     for (const item of body.items as GoogleEvent[]) {
-      if (!item || typeof item.id !== 'string') return stop('invalid_response');
+      if (!item || typeof item.id !== 'string' || !item.id) return stop('invalid_response');
       if (item.status === 'cancelled' || item.transparency === 'transparent' || item.eventType === 'workingLocation') continue;
       const own = item.extendedProperties?.private;
       const request = copies.get(item.id);
-      if (request && own?.chefEventId === request && own?.connectionId === connection.id) continue;
+      if (request && own?.app === 'private-chef-template' && own.chefEventId === request
+          && own.connectionId === connection.id && own.connectionVersion === connection.version) continue;
       const from = instant(item.start, body.timeZone);
       const to = instant(item.end, body.timeZone);
-      if (!from.isValid || !to.isValid || to <= from) return stop('invalid_response');
+      if (!from?.isValid || !to?.isValid || to <= from) return stop('invalid_response');
       busy.push({ start: from.toUTC().toISO()!, end: to.toUTC().toISO()! });
     }
     if (body.nextPageToken === undefined) return { state: 'complete', connection, busy };
-    if (typeof body.nextPageToken !== 'string' || seen.has(body.nextPageToken)) return stop('invalid_response');
+    if (typeof body.nextPageToken !== 'string' || !body.nextPageToken || seen.has(body.nextPageToken)) return stop('invalid_response');
     seen.add(body.nextPageToken);
     pageToken = body.nextPageToken;
   }
