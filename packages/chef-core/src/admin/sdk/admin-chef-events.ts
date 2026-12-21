@@ -72,6 +72,8 @@ export interface AdminChefEventDTO {
   reservationPending?: boolean
   /** A cancelled booking whose reserved time is not released yet (Phase 4.5) */
   releasePending?: boolean
+  /** A release concerns this reservation only, not the current availability of the time. */
+  releaseStatus?: 'pending' | 'released' | 'unverified'
   /** The time an accepted event protects, buffers included */
   occupiedStart?: string | null
   occupiedEnd?: string | null

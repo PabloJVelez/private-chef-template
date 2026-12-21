@@ -12,6 +12,6 @@ export async function POST(req: AuthenticatedMedusaRequest, res: MedusaResponse)
   const body = parseQuery(cancelBookingBody, req.body)
   await explainConflicts(res, async () => {
     const { result } = await cancelChefEventBookingWorkflow(req.scope).run({ input: { eventId: req.params.id, ...body } })
-    res.json({ chefEvent: revisedEvent(result), replayed: result.replayed })
+    res.json({ chefEvent: { ...revisedEvent(result), releaseStatus: "released" }, replayed: result.replayed })
   })
 }

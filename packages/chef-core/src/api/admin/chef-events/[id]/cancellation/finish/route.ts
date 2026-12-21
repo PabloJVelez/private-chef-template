@@ -6,6 +6,6 @@ import { finishChefEventCancellationWorkflow } from "../../../../../../workflows
 export async function POST(req: AuthenticatedMedusaRequest, res: MedusaResponse) {
   await explainConflicts(res, async () => {
     const { result } = await finishChefEventCancellationWorkflow(req.scope).run({ input: { id: req.params.id } })
-    res.json({ chefEvent: revisedEvent(result), replayed: result.replayed })
+    res.json({ chefEvent: { ...revisedEvent(result), releaseStatus: "released" }, replayed: result.replayed })
   })
 }

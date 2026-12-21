@@ -38,7 +38,7 @@ export const TIME_TAKEN =
 export const ACCEPTANCE_ENDED =
   'This acceptance did not go through, and the request is still pending. Review it and accept again.';
 
-export const BOOKING_CANCELLED = 'This booking was cancelled. Nothing was accepted and its time stays free.';
+export const BOOKING_CANCELLED = 'This booking was cancelled. Check the booking details for the reservation status.';
 
 export type AcceptCommand = {
   eventId: string;

@@ -190,10 +190,12 @@ payments exist). Pending requests keep their own Cancel and Reject.
   acceptance), then its own reservation (the acceptance's id, owner and attempt) is released and read back. Nothing is
   released by time range, and the event's status is never taken as proof of the release. No email is sent; the dialog
   tells the chef to contact the guest.
-- **Stopped part-way.** A cancelled booking whose reservation is still live shows `releasePending` in Admin with
-  Finish Cancellation; repeating Cancel Booking finishes it too (`replayed`). A storage failure is an error, not success.
-  The rollback check refuses while any is unfinished (`cancelledNotReleased`). A row that is not the booking's own is
-  refused and left alone.
+- **Lost reply.** Closing the dialog cannot undo a cancellation. Review the refreshed booking or use Retry
+  Cancellation to send the same command. Releasing this reservation does not guarantee current availability.
+- **Release status.** For cancelled bookings, `releaseStatus` is `released` only after verifying the row, owner,
+  attempt and released state. A live match is `pending` (`releasePending`): Finish Cancellation or the original
+  command can finish it. Missing or inconsistent records are `unverified`: do not guess which row to release.
+  Both pending and unverified releases block rollback (`cancelledNotReleased`). Storage errors also block it.
 - **Late actions.** Finish Acceptance and a repeated Accept on a cancelled booking are refused and never hold or
   confirm the time again. A confirmation still queued or retrying is dropped: the subscriber requires the event to be
   confirmed at composing and again before handing it to Resend.

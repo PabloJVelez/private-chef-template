@@ -26,39 +26,47 @@ import type SchedulingModuleService from '../modules/scheduling/service';
 type Container = { resolve<T = any>(key: string): T };
 const events = (c: Container) => c.resolve<ChefEventModuleService>(CHEF_EVENT_MODULE);
 const scheduling = (c: Container) => c.resolve<SchedulingModuleService>(SCHEDULING_MODULE);
-const LIVE = ['held', 'confirmed'];
+type Booking = { id: string; acceptanceExecution?: string | null; acceptedAt?: Date | string | null };
+type Reservation = { id: string; owner_id: string; attempt_id: string; state: string };
 
 export const RELEASE_UNVERIFIED =
-  'The booking is cancelled, but its reserved time could not be confirmed as released. The time stays blocked. Try Finish Cancellation again.';
+  'The booking is cancelled, but the reservation release could not be verified. Check the booking details before scheduling another event.';
 const UNKNOWN_RESERVATION = "This booking's reserved time cannot be found or does not belong to it. Nothing changed.";
 
 /** The lock acceptance uses for the same attempt (event-acceptance.ts): cancel and finish never interleave. */
 export const attemptLock = (attemptId: string) => 'chef-accept:' + attemptId;
 
-/** The booking's own reservation, by exact identity, or undefined. */
-async function ownReservation(container: Container, event: any) {
-  const id = event.acceptanceExecution as string;
+// Admin, recovery and the paginated rollback check must agree on what proves a release.
+function ownedState(event: Booking, row?: Reservation) {
+  const id = event.acceptanceExecution;
+  if (id && row?.id === id && row.owner_id === event.id && row.attempt_id === id) return row.state;
+}
+
+async function readState(container: Container, event: Booking) {
+  const id = event.acceptanceExecution;
+  if (!id) return undefined;
   const [row] = await scheduling(container).listReservations({ id }, { take: 1 });
-  if (!row) return undefined;
-  if (row.owner_id !== event.id || row.attempt_id !== id) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, UNKNOWN_RESERVATION);
-  return row;
+  return ownedState(event, row);
 }
 
-/** True when a cancelled booking's own reservation is still live: its time is still blocked. Throws if unreadable. */
-export async function releasePending(container: Container, event: any): Promise<boolean> {
-  if (event.status !== 'cancelled' || !event.acceptanceExecution) return false;
-  const row = await ownReservation(container, event);
-  return !!row && LIVE.includes(row.state);
+/** A cancelled pending request was never booked. Only a verified live reservation can be finished. */
+export async function bookingReleaseStatus(container: Container, event: Booking & { status: string }) {
+  if (event.status !== 'cancelled' || (!event.acceptanceExecution && !event.acceptedAt)) return undefined;
+  if (!event.acceptedAt) return 'unverified';
+  const state = await readState(container, event);
+  if (state === 'released') return 'released';
+  return state === 'held' || state === 'confirmed' ? 'pending' : 'unverified';
 }
 
-/** Releases a cancelled booking's own reservation and reads it back: success only when it is seen released. */
-async function releaseAndVerify(container: Container, event: any) {
-  const id = event.acceptanceExecution as string;
-  const row = await ownReservation(container, event);
-  if (!row) throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
-  if (row.state !== 'released') await scheduling(container).release({ id, ownerId: event.id, attemptId: id });
-  const after = await ownReservation(container, event);
-  if (after?.state !== 'released') throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
+/** Returns true only if this booking's release was already complete. */
+async function releaseAndVerify(container: Container, event: Booking & { status: string }) {
+  const id = event.acceptanceExecution;
+  const status = await bookingReleaseStatus(container, event);
+  if (status === 'released') return true;
+  if (!id || status !== 'pending') throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
+  await scheduling(container).release({ id, ownerId: event.id, attemptId: id });
+  if ((await readState(container, event)) !== 'released') throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
+  return false;
 }
 
 export async function cancelBooking(container: Container, input: { eventId: string; expectedRevision: string }) {
@@ -71,10 +79,9 @@ export async function cancelBooking(container: Container, input: { eventId: stri
     const { event: current } = await events(container).readRevisedEvent(input.eventId);
     if (current.status !== 'cancelled') {
       // Before writing anything: the booking's own reservation must be there, confirmed (acceptance finished).
-      const row = await ownReservation(container, current);
-      if (!row) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, UNKNOWN_RESERVATION);
-      if (row.state === 'held') throw new MedusaError(MedusaError.Types.NOT_ALLOWED, FINISH_ACCEPTANCE_FIRST);
-      if (row.state !== 'confirmed') throw new MedusaError(MedusaError.Types.NOT_ALLOWED, UNKNOWN_RESERVATION);
+      const state = await readState(container, current);
+      if (state === 'held') throw new MedusaError(MedusaError.Types.NOT_ALLOWED, FINISH_ACCEPTANCE_FIRST);
+      if (state !== 'confirmed') throw new MedusaError(MedusaError.Types.NOT_ALLOWED, UNKNOWN_RESERVATION);
     }
     const result = await events(container).cancelBooking({ id: input.eventId, expectedRevision: input.expectedRevision });
     await releaseAndVerify(container, result.event);
@@ -90,31 +97,33 @@ export async function finishCancellation(container: Container, eventId: string) 
   const locking: ILockingModule = container.resolve(Modules.LOCKING);
   return locking.execute(attemptLock(event.acceptanceExecution), async () => {
     const found = await events(container).readRevisedEvent(eventId);
-    const wasPending = await releasePending(container, found.event);
-    await releaseAndVerify(container, found.event);
-    return { ...found, replayed: !wasPending };
+    const replayed = await releaseAndVerify(container, found.event);
+    return { ...found, replayed };
   });
 }
 
 /**
- * Cancelled bookings whose time is still blocked, for the operator rollback check: an older build would never release
- * them. Reads every cancelled booking (one store is small); throws if anything is unreadable.
+ * Count unresolved cancellations before downgrade. No row is not proof of release. Read cancelled requests
+ * in pages so a missing attempt pointer on a previously accepted booking cannot hide it from the check.
  */
 export async function pendingReleaseCount(container: Container): Promise<number> {
   const page = 200;
   let count = 0;
   for (let skip = 0; ; skip += page) {
     const rows = await events(container).listChefEvents(
-      { status: 'cancelled', acceptanceExecution: { $ne: null } } as any,
-      { select: ['id', 'acceptanceExecution'], order: { id: 'ASC' }, skip, take: page },
+      { status: 'cancelled' },
+      { select: ['id', 'acceptanceExecution', 'acceptedAt'], order: { id: 'ASC' }, skip, take: page },
     );
-    if (rows.length) {
-      // Any live row under a cancelled booking's acceptance id counts, whoever it claims to belong to: fail closed.
-      const live = await scheduling(container).listReservations(
-        { id: rows.map((r: any) => r.acceptanceExecution), state: LIVE } as any,
-        { select: ['id'], take: rows.length },
-      );
-      count += live.length;
+    const ids = rows.flatMap((event) => event.acceptanceExecution ? [event.acceptanceExecution] : []);
+    const reservations = ids.length ? await scheduling(container).listReservations(
+      { id: ids },
+      { select: ['id', 'owner_id', 'attempt_id', 'state'], take: ids.length },
+    ) : [];
+    const byId = new Map(reservations.map((row) => [row.id, row]));
+    for (const event of rows) {
+      if (!event.acceptanceExecution && !event.acceptedAt) continue; // pending Cancel or Reject
+      const row = event.acceptanceExecution ? byId.get(event.acceptanceExecution) : undefined;
+      if (!event.acceptedAt || ownedState(event, row) !== 'released') count++;
     }
     if (rows.length < page) return count;
   }
