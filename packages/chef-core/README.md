@@ -202,6 +202,34 @@ payments exist). Pending requests keep their own Cancel and Reject.
 - An unfinished acceptance (confirmed, reservation still held) must be finished first.
 - No schema, index or migration change: the reservation's existing `released` state and the event's status are used.
 
+## Google Calendar conflict checks
+
+`lib/availability/google-busy.ts` reads the chef's one connected calendar; `query.ts` and `event-acceptance.ts` use it.
+Production has **no connection yet**: `google-calendar-connection` is a stub that reports none, so no store makes a
+Google request. Storing a connection (and syncing bookings to Google) needs schema and is proposed separately. The
+Worker tests install a fake connection and answer with a synthetic Google.
+
+- **Mode.** `google_mode: internal_only` (seeded for pilot stores) never reads Google. `required` reads it only when a
+  connection exists. Settings > Availability shows Off, Not connected, Connected or Needs attention, from local data.
+- **The read.** `events.list` with `singleEvents=true` (recurring series expanded), up to 20 pages of 250, an 8 second
+  budget and 5 seconds per page, over the full occupied interval (preparation, travel and cleanup included). Only
+  `id, status, transparency, eventType, start, end, extendedProperties/private` and the calendar's time zone are
+  requested: no titles, descriptions, locations or attendees. All-day items use the calendar's time zone. Cancelled,
+  transparent and working-location items are free. Nothing from Google reaches the storefront or the logs (reason
+  codes only).
+- **Copies of requests.** An item is ignored only if a sync record for a pending request (or the request under review)
+  names that item under the current connection and the item's private properties name the same request and connection.
+  Any other overlapping item blocks, including a personal event over a copy.
+- **Browsing** is advisory: known busy times are hidden, even from a read that failed on a later page; an incomplete
+  read hides nothing more and still offers the other times.
+- **Accepting** asks Google once, before the acceptance begins and outside its lock. A conflict is refused (400) and an
+  incomplete read (outage, timeout, refused token, bad answer, page limit, connection needing attention) is refused as
+  unverified (409, **Try Again** in the dialog). Nothing is written either way. Under the lock only local data is
+  compared: if the connection changed during the read, the acceptance stops before claiming time.
+- **Finish Acceptance** asks Google again only when no time is held yet; a conflict or an unverified read returns the
+  request to pending. Once time is held it never asks Google and never gives the hold up.
+- Google can still change after the check; nothing here watches for that yet.
+
 ## Request emails
 
 A storefront request emails the guest and each of the chef's addresses. The app turns this on with
