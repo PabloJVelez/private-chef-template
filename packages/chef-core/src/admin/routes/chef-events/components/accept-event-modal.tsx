@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { Button, Checkbox, FocusModal, Label, Textarea, toast } from "@medusajs/ui"
 import { refusalOf, useAdminAcceptChefEventMutation } from "../../../hooks/chef-events"
+import { GOOGLE_UNVERIFIED } from "../../../../lib/acceptance-messages"
 import { useAdminRetrieveExperienceType } from "../../../hooks/experience-types"
 import { useEmailEnabled } from "../../../hooks/chef-workspace"
 import type { AdminRevisedChefEventDTO } from "../../../sdk/admin-chef-events"
@@ -29,7 +30,7 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
   const emailEnabled = useEmailEnabled()
   const [emailGuest, setEmailGuest] = useState(true)
   const [chefNotes, setChefNotes] = useState("")
-  const [problem, setProblem] = useState<{ message: string; uncertain: boolean }>()
+  const [problem, setProblem] = useState<{ message: string; uncertain: boolean; retry?: boolean }>()
   const accept = useAdminAcceptChefEventMutation(chefEvent.id)
   // A refusal or a lost answer is shown as it is, not as "this request changed" (the request is read again after either)
   const stale = chefEvent.revision !== expectedRevision && !accept.isPending && !problem
@@ -61,7 +62,8 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
     } catch (error) {
       const refusal = refusalOf(error)
       setProblem(refusal
-        ? { message: refusal.message, uncertain: false }
+        // Google Calendar could not be checked: nothing was started, so the same acceptance can be tried again.
+        ? { message: refusal.message, uncertain: false, retry: refusal.message === GOOGLE_UNVERIFIED }
         : { message: "The answer was lost. Check the result: it repeats this same acceptance, which cannot apply twice.", uncertain: true })
     }
   }
@@ -116,7 +118,9 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
             {problem && <p role="alert" className="text-ui-fg-error text-sm">{problem.message}</p>}
             <div className="flex justify-end space-x-2">
               <Button variant="secondary" onClick={onClose} disabled={accept.isPending}>{problem && !problem.uncertain ? "Close" : "Cancel"}</Button>
-              {problem && !problem.uncertain ? null : stale ? (
+              {problem?.retry ? (
+                <Button onClick={submit} isLoading={accept.isPending}>Try Again</Button>
+              ) : problem && !problem.uncertain ? null : stale ? (
                 <Button variant="secondary" onClick={onClose}>Review Latest Details</Button>
               ) : problem?.uncertain ? (
                 <Button onClick={submit} isLoading={accept.isPending}>Check Result</Button>

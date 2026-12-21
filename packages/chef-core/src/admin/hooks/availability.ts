@@ -29,3 +29,8 @@ export const useAdminArrivalTimes = (date: string, experienceId: string) => useQ
   gcTime: 0,
   retry: false,
 });
+
+export const useAdminGoogleCalendarStatus = () => useQuery({
+  queryKey: [...QUERY_KEY, 'google'],
+  queryFn: () => sdk.admin.availability.google(),
+});

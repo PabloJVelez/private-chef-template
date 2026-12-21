@@ -14,8 +14,8 @@
 import { createHash } from 'node:crypto';
 import type { ILockingModule } from '@medusajs/framework/types';
 import { MedusaError, Modules } from '@medusajs/framework/utils';
-import { ACCEPTANCE_POLICY_MESSAGES } from './acceptance-messages';
-import { requireSlot } from './availability/query';
+import { ACCEPTANCE_POLICY_MESSAGES, GOOGLE_CONFLICT, GOOGLE_STOPPED, GOOGLE_UNVERIFIED } from './acceptance-messages';
+import { googleCheck, googleFingerprint, requireSlot, type GoogleVerdict } from './availability/query';
 import { AvailabilityPolicyError } from './availability/policy-error';
 import { currentArrival } from './event-reschedule';
 import { chefEmailSettings } from './request-emails';
@@ -86,11 +86,31 @@ async function eligibleInterval(container: Container, event: any, revision: stri
 }
 
 class ScheduleChanged extends Error {}
+/** A Google Calendar result that stops an acceptance before it claims time. */
+class GoogleRefusal extends Error {}
+
+/** Google before the first claim, outside any lock or transaction. A known conflict refuses; unknown is not free. */
+async function checkGoogle(container: Container, eventId: string, interval: { start: string; end: string }) {
+  return googleCheck(container as any, { eventId, start: interval.start, end: interval.end });
+}
+
+/** For a retry or Finish Acceptance: the Google check an attempt still needs, if it has not claimed time yet. */
+async function pendingClaimCheck(container: Container, eventId: string, attemptId: string): Promise<GoogleVerdict | undefined> {
+  const event = await events(container).retrieveChefEvent(eventId);
+  if (event.status !== 'pending' || event.acceptanceToken !== attemptId || !event.occupiedStart || !event.occupiedEnd) return undefined;
+  const [held] = await scheduling(container).listReservations({ id: attemptId }, { take: 1 });
+  if (held) return undefined;
+  return checkGoogle(container, eventId, {
+    start: new Date(event.occupiedStart).toISOString(),
+    end: new Date(event.occupiedEnd).toISOString(),
+  });
+}
 
 async function reviewedInterval(container: Container, event: any, reviewedMinutes: number) {
   const arrival = currentArrival(event);
+  // Local only: Google is checked before the acceptance lock (googleCheck), never inside it.
   const { slot, experience, timezone } = await requireSlot(
-    container as any, arrival.date, event.experience_type_id, arrival.instant, event.id,
+    container as any, arrival.date, event.experience_type_id, arrival.instant, event.id, 'skip',
   );
   if (timezone !== event.timeZone || slot.time !== event.requestedTime)
     throw new ScheduleChanged(ACCEPTANCE_POLICY_MESSAGES.changedTimezone);
@@ -114,9 +134,14 @@ export async function acceptEvent(container: Container, command: AcceptCommand) 
   const attemptId = attemptIdOf(command.eventId, command.actorId, command.requestKey);
   const [existing] = await events(container).listAcceptanceAttempts({ id: attemptId }, { take: 1 });
   let started = false;
+  let google: GoogleVerdict | undefined;
   if (!existing) {
     const { event, revision } = await events(container).readRevisedEvent(command.eventId);
     const claim = await eligibleInterval(container, event, revision, command);
+    google = await checkGoogle(container, command.eventId, claim);
+    // Nothing is written for either refusal: the request stays pending and the same dialog can try again.
+    if (google.verdict === 'conflict') refuse(GOOGLE_CONFLICT);
+    if (google.verdict === 'unverified') throw new MedusaError(MedusaError.Types.CONFLICT, GOOGLE_UNVERIFIED);
     const begun = await events(container).beginAcceptance({
       attemptId,
       eventId: command.eventId,
@@ -130,8 +155,10 @@ export async function acceptEvent(container: Container, command: AcceptCommand) 
   } else if (existing.event_id !== command.eventId || existing.actor_id !== command.actorId ||
     JSON.stringify(typeof existing.input === 'string' ? JSON.parse(existing.input) : existing.input) !== JSON.stringify(bodyOf(command))) {
     throw new MedusaError(MedusaError.Types.CONFLICT, 'This request key was already used for a different acceptance. Reload the event and accept again.');
+  } else {
+    google = await pendingClaimCheck(container, command.eventId, attemptId);
   }
-  return continueAttempt(container, command.eventId, attemptId, started);
+  return continueAttempt(container, command.eventId, attemptId, started, google);
 }
 
 /** Continues the acceptance a request is in the middle of, whoever started it (another tab, a lost answer). */
@@ -141,20 +168,21 @@ export async function resumeAcceptance(container: Container, eventId: string) {
     if (event.status === 'pending') refuse('This request is not being accepted. Nothing was changed.');
     refuse('Only a pending request can be accepted.');
   }
-  return continueAttempt(container, eventId, event.acceptanceExecution, false);
+  const google = await pendingClaimCheck(container, eventId, event.acceptanceExecution);
+  return continueAttempt(container, eventId, event.acceptanceExecution, false, google);
 }
 
 // Serialize a retry against aborting this same attempt inside the store. The conditional
 // insert, not this lock, enforces exclusion between bookings. No provider calls here.
-async function continueAttempt(container: Container, eventId: string, attemptId: string, started: boolean) {
+async function continueAttempt(container: Container, eventId: string, attemptId: string, started: boolean, google?: GoogleVerdict) {
   const locking: ILockingModule = container.resolve(Modules.LOCKING);
   return locking.execute(
     'chef-accept:' + attemptId,
-    () => settleAttempt(container, eventId, attemptId, started),
+    () => settleAttempt(container, eventId, attemptId, started, google),
   );
 }
 
-async function settleAttempt(container: Container, eventId: string, attemptId: string, started: boolean) {
+async function settleAttempt(container: Container, eventId: string, attemptId: string, started: boolean, google?: GoogleVerdict) {
   const [attempt] = await events(container).listAcceptanceAttempts({ id: attemptId, event_id: eventId }, { take: 1 });
   if (!attempt) refuse('This acceptance no longer exists. Reload the event.');
   if (attempt.state === 'aborted') throw new MedusaError(MedusaError.Types.CONFLICT, ACCEPTANCE_ENDED);
@@ -179,17 +207,24 @@ async function settleAttempt(container: Container, eventId: string, attemptId: s
           const current = await reviewedInterval(container, event, minutes);
           if (current.start !== start || current.end !== end)
             throw new ScheduleChanged('The time needed for preparation, travel or cleanup changed.');
+          // The Google check made before this lock: it must exist, be clear (or off), and still match the local
+          // connection and mode. Comparing reads storage only; no network call is made while the lock is held.
+          if (!google || google.verdict === 'unverified' || (await googleFingerprint(container as any)) !== google.fingerprint)
+            throw new GoogleRefusal(GOOGLE_STOPPED);
+          if (google.verdict === 'conflict') throw new GoogleRefusal(GOOGLE_CONFLICT);
         }
         // For an existing reservation, acquire validates the exact owner, attempt and interval.
         await schedule.acquire({ ...owner, start, end });
       } catch (error) {
         // Only explicit policy failures before any hold or a refused insert can undo a claim.
         // A failed lookup/write (or an unexpected owner) is not proof that time is free.
-        if (held || !(error instanceof ReservationOverlapError || error instanceof AvailabilityPolicyError || error instanceof ScheduleChanged))
+        if (held || !(error instanceof ReservationOverlapError || error instanceof AvailabilityPolicyError || error instanceof ScheduleChanged || error instanceof GoogleRefusal))
           throw error;
         const aborted = await events(container).abortAcceptance({ attemptId, eventId });
         const message = error instanceof ReservationOverlapError
           ? TIME_TAKEN
+          : error instanceof GoogleRefusal
+          ? error.message
           : 'That time is no longer available as reviewed. The request is still pending. Check the schedule before accepting again.';
         throw new MedusaError(MedusaError.Types.CONFLICT, aborted ? message : EVENT_CHANGED);
       }
