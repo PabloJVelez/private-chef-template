@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { sdk } from '../sdk';
+import type { GoogleCalendarStatus } from '../sdk/admin-availability';
 import type { Settings } from '../../lib/availability/slots';
 
 const QUERY_KEY = ['availability'];
@@ -30,7 +31,27 @@ export const useAdminArrivalTimes = (date: string, experienceId: string) => useQ
   retry: false,
 });
 
+const GOOGLE_KEY = [...QUERY_KEY, 'google'];
+
 export const useAdminGoogleCalendarStatus = () => useQuery({
-  queryKey: [...QUERY_KEY, 'google'],
+  queryKey: GOOGLE_KEY,
   queryFn: () => sdk.admin.availability.google(),
 });
+
+/** Every answer, refusals and lost ones included, is followed by the status as it is now. */
+const useGoogleCommand = <T,>(run: (input: T) => Promise<GoogleCalendarStatus>) => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: run,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: GOOGLE_KEY }),
+  });
+};
+export const useAdminGoogleChecksMutation = () => useGoogleCommand(sdk.admin.availability.setGoogleChecks);
+export const useAdminGoogleDisconnectMutation = () => useGoogleCommand(sdk.admin.availability.disconnectGoogle);
+export const useAdminGoogleConnectMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: sdk.admin.availability.connectGoogle,
+    onError: () => queryClient.invalidateQueries({ queryKey: GOOGLE_KEY }),
+  });
+};

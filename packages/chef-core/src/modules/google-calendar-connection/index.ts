@@ -1,9 +1,7 @@
 /**
- * PILOT STUB of apps/medusa/src/modules/google-calendar-connection. Same module name and the read methods
- * lib/availability/google-busy.ts calls, with no tables, no OAuth tokens and no Google calls. The pilot seeds
- * `google_mode: "internal_only"`; if a schedule is switched to "required", the stub
- * reports no connection, nothing is read and availability uses internal bookings only.
- * The real module is not part of chef-core until the Google Calendar integration is ported.
+ * The chef's Google Calendar connection (Phase 5.1B): one row per store, and its single-use sign-in attempts. This
+ * module owns both tables and nothing else: it makes no network request and holds only sealed values. Sign-in,
+ * encryption, refresh and locking are in lib/google. Sync records are not part of it yet.
  */
 import { Module } from "@medusajs/framework/utils"
 import GoogleCalendarConnectionModuleService from "./service"

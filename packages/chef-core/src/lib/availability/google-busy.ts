@@ -14,6 +14,7 @@
 import { DateTime, IANAZone } from 'luxon';
 import type GoogleCalendarConnectionModuleService from '../../modules/google-calendar-connection/service';
 import type { GoogleCalendarConnection } from '../../modules/google-calendar-connection/service';
+import type { GoogleAccess } from '../google/connection';
 import type { Interval } from './slots';
 
 export class GoogleAvailabilityError extends Error {
@@ -91,6 +92,7 @@ export async function readGoogleBusy(
   service: GoogleCalendarConnectionModuleService,
   range: { start: string; end: string },
   requests: Set<string>,
+  access: GoogleAccess,
   deadlineMs = GOOGLE_DEADLINE_MS,
 ): Promise<GoogleRead> {
   const connection = await service.getPrimaryConnection();
@@ -103,7 +105,7 @@ export async function readGoogleBusy(
   let token: string;
   const copies = new Map<string, string>();
   try {
-    token = await service.accessToken(connection.id);
+    token = await access.token(connection, deadlineMs);
   } catch {
     return stop('token_unavailable');
   }
@@ -141,6 +143,7 @@ export async function readGoogleBusy(
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
         signal: AbortSignal.timeout(Math.min(PAGE_TIMEOUT_MS, left)),
       });
+      if (response.status === 401) await access.refused(connection, token).catch(() => {});
       if (response.status === 401 || response.status === 403) return stop('access_denied');
       if (!response.ok) return stop('provider_error');
       body = await response.json();

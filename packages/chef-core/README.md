@@ -15,9 +15,9 @@ It builds against this repository's Medusa 2.22.6; CF-Medusa bundles it with its
 | Path | From `apps/medusa/src` |
 | --- | --- |
 | `modules/menu`, `experience-type`, `availability`, `scheduling`, `chef-event` | Copied (two changes below) |
-| `modules/google-calendar-connection` | **Stub**: same module name and the two read methods `lib/availability/query.ts` uses; no tables, tokens or Google calls |
+| `modules/google-calendar-connection`, `lib/google/**`, `api/admin/google-calendar/**` | Rewritten: the connection and sign-in only (below). No sync records, watches or incidents |
 | `lib/availability/{query,slots,policy-error}.ts` | Copied unchanged |
-| `lib/availability/google-busy.ts` | **Stub**: same exports, no Google API |
+| `lib/availability/google-busy.ts` | Adapted: conflict checks (below) |
 | `lib/chef-workspace/{query,private-event,contracts}.ts`, `lib/chef-event-*.ts`, `lib/acceptance-messages.ts` | Copied (smallest pieces the copied services import) |
 | `links/product-menu.ts` | Copied unchanged |
 | `workflows/create-chef-event.ts` | Copied; prices from the menu, submission keys, requests without notifications (below) |
@@ -68,7 +68,7 @@ not used: it has no dashboard overrides, and the dashboard would not load its st
 dashboard's copies of React, the router, the query client and `@medusajs/ui`.
 
 Left out, with what they belong to: receipts of events, the ticket product and purchase link of an accepted event, customized event
-menus, Google Calendar status and cancellation review, the order page's payout breakdown, Social Gallery, Sous Chef.
+menus, Google Calendar sync and cancellation review, the order page's payout breakdown, Social Gallery, Sous Chef.
 
 Keep the template’s UI and behavior unless a deviation is explicitly approved. As in the template, open a
 request directly from Month, Day or Agenda. The `GET /admin/chef-workspace/requests` endpoint is still available.
@@ -78,8 +78,8 @@ Differences from the template's screens:
 - **Request details**: a pending request is the template's form. Its date and time change through Reschedule, Reject and
   Cancel are buttons (the template cancelled through a status field), and Additional Charges are shown as recorded. Any
   other request is shown with nothing to submit, and a cancelled one says why it ended and whether an email was queued.
-- **Availability**: the Google Calendar panel says Unavailable and has nothing to connect, and a first schedule is saved
-  as `internal_only`. The rest of the page is the template's.
+- **Availability**: the Google Calendar panel connects, disconnects and turns checks on or off (below), and a first
+  schedule is saved as `internal_only`. The rest of the page is the template's.
 - **Create Chef Event** is the template's form with what the server decides shown and not entered: Total Price (from the
   menu) and Duration (from the experience) are read-only. The offered arrival times are listed under the date. Only
   active menus and catalog experiences can be chosen, because the server refuses the others ("workflow only" types, "No
@@ -205,12 +205,12 @@ payments exist). Pending requests keep their own Cancel and Reject.
 ## Google Calendar conflict checks
 
 `lib/availability/google-busy.ts` reads the chef's one connected calendar; `query.ts` and `event-acceptance.ts` use it.
-Production has **no connection yet**: `google-calendar-connection` is a stub that reports none, so no store makes a
-Google request. Storing a connection (and syncing bookings to Google) needs schema and is proposed separately. The
-Worker tests install a fake connection and answer with a synthetic Google.
+The chef connects it in Settings > Availability (below). With no connection no Google request is made. Bookings are not
+copied to Google: access is read-only.
 
-- **Mode.** `google_mode: internal_only` (seeded for pilot stores) never reads Google. `required` reads it only when a
-  connection exists. Settings > Availability shows Off, Not connected, Connected or Needs attention, from local data.
+- **Mode.** `google_mode: internal_only` (every first schedule) never reads Google. `required` reads it only when a
+  connection exists. Only the **Calendar checks** switch changes it: saving a schedule keeps the stored mode, whatever
+  an older page sends. Settings > Availability shows Off, Not connected, Connected or Needs attention, from local data.
 - **The read.** `events.list` with `singleEvents=true` (recurring series expanded), up to 20 pages of 250, an 8 second
   budget and 5 seconds per page, over the full occupied interval (preparation, travel and cleanup included). Only
   `id, status, transparency, eventType, start, end, extendedProperties/private` and the calendar's time zone are
@@ -232,6 +232,35 @@ Worker tests install a fake connection and answer with a synthetic Google.
 - **Finish Acceptance** asks Google again only when no time is held yet; a conflict or an unverified read returns the
   request to pending. Once time is held it never asks Google and never gives the hold up.
 - Google can still change after the check; nothing here watches for that yet.
+
+## Connecting Google Calendar
+
+`modules/google-calendar-connection` owns two tables (one migration, one unique index): `chef_google_connection`, at
+most one row, and `chef_google_oauth_state`, single-use sign-in attempts. It only stores: `lib/google` signs in,
+seals, refreshes and locks. The app passes `projectConfig.chefGoogle` (`lib/google/config.ts`); without it nothing can
+be connected.
+
+- **Generation.** Each connect, reconnect, disconnect and restore starts a new random generation. Every write names the
+  one it applies to, so late callbacks, refreshes and acceptances change nothing once it is replaced. A refresh keeps it.
+- **Sign-in.** Authorization code with PKCE (S256), scope `calendar.events.readonly` only, callback
+  `<PUBLIC_URL origin>/admin/google-calendar/callback` (register it exactly). An attempt lasts 10 minutes and works once,
+  for the admin, origin and generation that started it. It is used up **before** the code is exchanged. The deadline
+  still applies when the exchange finishes and in the transaction that stores the connection. A failed
+  reconnect leaves the old connection as it was. The callback answers with a result word only, `no-store`, `no-referrer`.
+- **Commands.** Disconnect and the switch name the generation and the setting's revision the page showed. Both are
+  checked, under one lock, before the first write, even with checks already off. Anything outdated gets 409 and
+  changes nothing. After a partial disconnect, reload the status before confirming again. Connecting never turns checks on.
+- **Restore.** Before reopening a copy, the operator must invalidate earlier credentials and attempts. A required
+  calendar with a missing or disconnected record is restored as needing attention, not silently treated as off.
+  Reconnect or explicitly turn checks off before accepting. A store restored with no connection and checks off stays off.
+- **Disconnect** turns checks off, then erases the credentials and all attempts. It does not revoke the grant at Google,
+  which stores can share; Admin says so and links to the chef's Google account.
+- **Refresh.** One at a time, 5 seconds at most, never inside a transaction or the acceptance lock. `invalid_grant`
+  erases the credentials and needs a new sign-in; checks stay on and Accept waits. Other failures change nothing. An
+  access token Google refuses is dropped, and the next try refreshes.
+- **Sealing.** AES-256-GCM (Web Crypto) with fresh nonces, bound to the store, table, column, generation (or attempt) and
+  key ID. Keys rotate by ID. A missing or wrong key fails closed.
+- **Not workflows:** a run's input and output are journaled in the store, and these carry Google's code and state.
 
 ## Request emails
 

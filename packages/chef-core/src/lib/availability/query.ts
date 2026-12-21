@@ -13,6 +13,7 @@ import { EXPERIENCE_TYPE_MODULE } from '../../modules/experience-type';
 import { CHEF_EVENT_MODULE } from '../../modules/chef-event';
 import { advanceNoticeDays, availabilitySettingsSchema, calculateSlots, overlaps, type Interval } from './slots';
 import { readGoogleBusy, type GoogleRead } from './google-busy';
+import { googleAccess } from '../google/connection';
 
 /**
  * How a check uses Google Calendar:
@@ -94,7 +95,7 @@ async function calculateDates(
     // Advisory: a failure never removes internal booking protection or prevents a request. Conflicts already read
     // are kept even when the lookup stops part-way.
     try {
-      const read = await readGoogleBusy(google(container), { start: from, end: to }, await pendingRequests(container, ignoreEventId));
+      const read = await readGoogleBusy(google(container), { start: from, end: to }, await pendingRequests(container, ignoreEventId), googleAccess(container));
       if (read.state !== 'off') busy.push(...read.busy);
       logIncomplete(container, read);
     } catch {
@@ -193,7 +194,7 @@ export async function googleCheck(
   input: { eventId: string; start: string; end: string },
 ): Promise<GoogleVerdict> {
   if ((await readSettings(container)).google_mode !== 'required') return { verdict: 'off', fingerprint: 'off' };
-  const read = await readGoogleBusy(google(container), { start: input.start, end: input.end }, await pendingRequests(container, input.eventId));
+  const read = await readGoogleBusy(google(container), { start: input.start, end: input.end }, await pendingRequests(container, input.eventId), googleAccess(container));
   if (read.state === 'off') return { verdict: 'off', fingerprint: 'off' };
   // The connection this read used, so a reconnect during the read is caught at commit.
   const fingerprint = fingerprintOf(read.connection);

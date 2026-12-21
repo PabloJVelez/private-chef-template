@@ -261,8 +261,8 @@ const AvailabilityPage = () => {
             )}
           </Container>
         )}
-        <GoogleCalendarPanel />
       </form>
+      <GoogleCalendarPanel unsaved={dirty || !!saving || exceptionOpen || workingOpen} />
     </div>
   );
 };
