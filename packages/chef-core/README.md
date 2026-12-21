@@ -2,8 +2,8 @@
 
 The private-chef domain as a Medusa plugin, for CF-Medusa (`cf-medusa/apps/chef-api`): the single home of the chef
 functionality that is ported. It holds **pending requests** (from the storefront, and created in Admin), the **menu,
-experience and availability editors**, the **calendar**, and the **changes a pending request allows** (edit, reschedule,
-reject, cancel) in Admin. Cloudflare Workers with one SQLite Durable Object
+experience and availability editors**, the **calendar**, the **changes a pending request allows** (edit, reschedule,
+reject, cancel) and **accepting** it in Admin. Cloudflare Workers with one SQLite Durable Object
 per chef is the only runtime it is released for. `apps/medusa` is unchanged and does not use this package.
 
 Build: `../../node_modules/.bin/medusa plugin:build` (after `yarn workspaces focus medusa-root @pabs/chef-core`).
@@ -24,7 +24,7 @@ It builds against this repository's Medusa 2.22.6; CF-Medusa bundles it with its
 | `api/store/{menus,experience-types,availability}/**` | Copied (GET only, as in the template) |
 | `api/store/chef-events/route.ts` | Copied (POST only). `[id]/route.ts` and `[id]/initialize-cart` are not included |
 | `api/admin/chef-workspace/{calendar,requests}` | Copied, GET only |
-| `api/admin/chef-events/[id]`, `[id]/reject`, `[id]/cancel`, `api/admin/chef-events/schedule-edit/**` | From the template's routes; **pending** requests only (below) |
+| `api/admin/chef-events/[id]`, `[id]/reject`, `[id]/cancel`, `[id]/accept`, `[id]/acceptance/resume`, `api/admin/chef-events/schedule-edit/**` | From the template's routes; **pending** requests only (below) |
 | `workflows/change-chef-event.ts`, `modules/chef-event/changes.ts`, `lib/event-reschedule*.ts` | From `workflows/{update,reject}-chef-event.ts` and `lib/private-event-schedule/**`, rewritten for SQLite (below) |
 | `api/admin/chef-events` | GET copied. POST creates a **pending** request only (below) |
 | `api/admin/availability/**`, `workflows/save-availability.ts`, `lib/availability/initial-notice.ts` | Copied |
@@ -52,8 +52,13 @@ module, and behaving the same on Postgres. Recheck when CF-Medusa's SQL translat
 3. `modules/chef-event/service.ts` `readCalendarEvents`: module-service reads instead of raw SQL with `interval`
    arithmetic. Same rule: a request is in the range when its own duration (60 minutes when it has none) overlaps it.
 
-Not changed because nothing calls them, so they still need porting: every acceptance and reservation
-write (raw SQL with `for update`, Postgres exclusion constraints).
+4. `modules/scheduling/service.ts` `acquire`: the template relied on a PostgreSQL exclusion constraint to refuse
+   overlapping reservations. SQLite has none, so the insert carries its own condition (no live reservation overlaps
+   it). One statement in a single-threaded Durable Object: of competing overlapping claims exactly one is written.
+   `now()` is passed in as a value. The tables and columns are unchanged (no migration).
+
+The template's PostgreSQL acceptance steps (`claimAcceptance`, `finalizeAcceptance` and the rest, raw SQL with
+`for update`) are replaced by `beginAcceptance`, `finishAcceptance` and `abortAcceptance` (below).
 
 ## Admin
 
@@ -62,7 +67,7 @@ write (raw SQL with `for update`, Postgres exclusion constraints).
 not used: it has no dashboard overrides, and the dashboard would not load its stylesheet. The pages use the
 dashboard's copies of React, the router, the query client and `@medusajs/ui`.
 
-Left out, with what they belong to: accepting and receipts of events, customized event
+Left out, with what they belong to: receipts of events, the ticket product and purchase link of an accepted event, customized event
 menus, Google Calendar status and cancellation review, the order page's payout breakdown, Social Gallery, Sous Chef.
 
 Keep the template’s UI and behavior unless a deviation is explicitly approved. As in the template, open a
@@ -123,6 +128,8 @@ Differences in what a save does:
 | `:id/cancel` | `expectedRevision` |
 | `schedule-edit/preview` | `eventId`, `date`, `slotStart`: what would change, and a signed `reference` for five minutes |
 | `schedule-edit/confirm`, `schedule-edit/recover` | `reference`: saves it, or only says whether it was saved |
+| `:id/accept` | `expectedRevision`, `expectedTotalPrice` (cents shown), `requestKey` (one per dialog), `emailGuest`, `chefNotes` (private) |
+| `:id/acceptance/resume` | nothing: finishes an acceptance that stopped part-way |
 
 - **Only pending requests.** There is no status field: a request can become `cancelled` by being rejected or cancelled,
   and nothing reopens or changes it afterwards. A request that an acceptance has touched is refused too.
@@ -140,6 +147,31 @@ Differences in what a save does:
 - **Rescheduling** offers the storefront's own arrival times and checks the chosen one again when confirming.
 - **After an edit**, a late copy of the guest's original submission no longer matches the request. It gets 409 with the
   code `request_updated_since`, and the storefront asks the guest not to send another.
+
+## Accepting a request
+
+`lib/event-acceptance.ts`. A pending request holds no time; accepting it is what reserves it.
+
+- **Checked again when accepting:** the revision, that it is still pending and untouched, its experience, a total above
+  zero and equal to the one the chef saw, that its arrival is still offered (ignoring itself) and its time zone. A
+  refusal writes nothing.
+- **The whole interval is protected:** preparation and travel before arrival, the experience, cleanup and travel
+  after, as the storefront computes it. Both Admin and the storefront stop offering any time that overlaps it.
+- **Steps**, each its own transaction: *begin* (an attempt row, and the request marked with it: from here nothing else
+  can change it), *claim* (the reservation, refused if any live one overlaps), *finish* (confirmed, and the guest's
+  notice queued in the same transaction), *confirm* the reservation. The attempt id comes from the event, the actor
+  and the dialog's `requestKey`.
+- **Only one of two overlapping requests can be accepted.** The other gets 409 and stays pending, untouched: the chef
+  can reschedule or reject it. Adjacent times (one ends as the other begins) do not overlap; other chefs are separate
+  stores.
+- **Repeats and lost answers.** The same `requestKey` and body continue or answer the same attempt (`replayed`), never a
+  second one. A different body with that key is 409. A new key on an accepted event is refused.
+- **Stopped part-way** (a crash, a failed write): the request shows "being accepted" and offers only Finish
+  Acceptance (`:id/acceptance/resume`). Finishing continues from where it stopped. If the time was taken meanwhile it
+  goes back to pending, releasing nothing of the other request's.
+- **No ticket product, purchase link, deposit or deadline** (the template created a published digital product and
+  emailed its link). The guest's notice says the chef will contact them about payment. Google sync is not ported.
+- Accepted events are read-only here; cancelling one is not ported.
 
 ## Request emails
 
@@ -171,6 +203,10 @@ and turning it on later sends nothing for earlier requests.
   not passed to the email. The route answers `guestEmail: "queued"` or, with email off, `"off"`: neither says it
   arrived. Edits, reschedules and cancellations email nobody, as in the template. Save or discard edits
   before Reject or Cancel. The confirmation names the saved recipient when email is enabled.
+- **Accepting emails the guest** a confirmation, once, as its own event (`chef-event.acceptance-email-requested`)
+  written with the acceptance, with the same answer `guestEmail: "queued"` or `"off"`. It holds the date and time in the
+  chef's zone, experience, menu, party, location and total. The chef's notes, Notes and Special Requirements are not
+  passed to it. It is checked against the confirmed event and its saved recipient before composing and handoff.
 - A guest acknowledgment that is first written after the chef edited the request leaves out Notes and Special
   Requirements, as they may no longer be the guest's words. An eligible retry keeps the original content.
 

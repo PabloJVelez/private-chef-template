@@ -37,3 +37,15 @@ export const rejectEventBody = z.strictObject({
   /** Private: never in an email. */
   chefNotes: z.string().trim().max(5000).optional(),
 });
+
+export const acceptEventBody = z.strictObject({
+  expectedRevision: revision,
+  /** The total shown to the chef, in dollars: accepting confirms this amount. */
+  expectedTotalPrice: z.number().min(0),
+  /** Made by the browser for one Accept click and sent again with every retry of it. */
+  requestKey: z.string().regex(/^[A-Za-z0-9-]{16,64}$/, 'Invalid request key'),
+  /** Private: never in an email. */
+  chefNotes: z.string().trim().max(5000).optional(),
+  /** Email the guest that the request is accepted (only while the store's email is on). */
+  emailGuest: z.boolean(),
+});

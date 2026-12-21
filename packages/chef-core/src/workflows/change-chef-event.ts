@@ -11,6 +11,7 @@ import { createStep, createWorkflow, StepResponse, WorkflowResponse } from '@med
 import { requireSlot } from '../lib/availability/query';
 import { AvailabilityPolicyError } from '../lib/availability/policy-error';
 import type { EventChanges } from '../lib/chef-event-changes';
+import { acceptEvent, resumeAcceptance, type AcceptCommand } from '../lib/event-acceptance';
 import { confirmReschedule } from '../lib/event-reschedule';
 import type { RescheduleCommand } from '../lib/event-reschedule-reference';
 import { menuOffer, notOffered } from '../lib/menu-offer';
@@ -88,3 +89,17 @@ export const cancelChefEventWorkflow = createWorkflow('cancel-chef-event-workflo
 const rescheduleStep = createStep('edit-pending-event-schedule', async (input: RescheduleCommand, { container }) =>
   new StepResponse(await confirmReschedule(container, input)));
 export const editPendingEventScheduleWorkflow = createWorkflow('edit-pending-event-schedule', (input: RescheduleCommand) => new WorkflowResponse(rescheduleStep(input)));
+
+/**
+ * Accepting a pending request (lib/event-acceptance.ts). One step and no compensation: each part of an acceptance is
+ * saved as it happens, and running the same acceptance again continues it. Undoing is never guessed: only a time
+ * claim refused outright returns the request to pending.
+ */
+const acceptStep = createStep('accept-chef-event-step', async (input: AcceptCommand, { container }) =>
+  new StepResponse(await acceptEvent(container, input)));
+export const acceptChefEventWorkflow = createWorkflow('accept-chef-event-workflow', (input: AcceptCommand) => new WorkflowResponse(acceptStep(input)));
+
+const resumeAcceptanceStep = createStep('resume-chef-event-acceptance-step', async ({ id }: { id: string }, { container }) =>
+  new StepResponse(await resumeAcceptance(container, id)));
+export const resumeChefEventAcceptanceWorkflow = createWorkflow('resume-chef-event-acceptance-workflow', (input: { id: string }) =>
+  new WorkflowResponse(resumeAcceptanceStep(input)));

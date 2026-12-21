@@ -67,6 +67,11 @@ export interface AdminChefEventDTO {
   timeZone?: string
   // New acceptance/rejection fields
   productId?: string
+  /** Set while an acceptance is in progress (and kept on the accepted event): the attempt that owns it */
+  acceptanceExecution?: string | null
+  /** The time an accepted event protects, buffers included */
+  occupiedStart?: string | null
+  occupiedEnd?: string | null
   acceptedAt?: Date
   acceptedBy?: string
   rejectionReason?: string
@@ -216,6 +221,16 @@ export class AdminChefEventsResource {
   /** Cancel a pending request. The guest is not emailed */
   cancel(id: string, expectedRevision: string) {
     return this.change(`${id}/cancel`, { expectedRevision })
+  }
+
+  /** Accept a pending request at the total shown, protecting its time. Sending the same key again cannot accept twice */
+  accept(id: string, data: { expectedRevision: string; expectedTotalPrice: number; requestKey: string; chefNotes?: string; emailGuest: boolean }) {
+    return this.change<{ guestEmail: 'queued' | 'off'; replayed: boolean }>(`${id}/accept`, data)
+  }
+
+  /** Finish an acceptance that was interrupted: it is confirmed, or returns to pending if its time was taken */
+  resumeAcceptance(id: string) {
+    return this.change<{ guestEmail: 'queued' | 'off'; replayed: boolean }>(`${id}/acceptance/resume`, {})
   }
 
   /** What moving a pending request to an offered time would do */

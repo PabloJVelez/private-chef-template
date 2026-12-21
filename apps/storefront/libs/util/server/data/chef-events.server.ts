@@ -128,6 +128,10 @@ export const createChefEventRequest = async (
           (responseData.code === 'menu_option_unavailable' || responseData.code === 'party_size_unavailable')) {
         throw new ChefEventSelectionError(responseData.message);
       }
+      // The time was taken (usually by a request the chef accepted) after the guest chose it
+      if (response.status === 400 && responseData.code === 'time_unavailable') {
+        throw new ChefEventSelectionError('That time is no longer available. Return to Schedule, choose an available time and try again.');
+      }
       if (response.status === 409) {
         throw new ChefEventSubmissionConflictError(responseData.message || 'Submission conflict', responseData.code === 'request_updated_since');
       }

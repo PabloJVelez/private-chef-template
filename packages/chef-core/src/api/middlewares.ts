@@ -12,6 +12,8 @@ const EVENT_WRITING_WORKFLOWS = [
   'reject-chef-event-workflow',
   'cancel-chef-event-workflow',
   'edit-pending-event-schedule',
+  'accept-chef-event-workflow',
+  'resume-chef-event-acceptance-workflow',
 ];
 
 export default defineMiddlewares({

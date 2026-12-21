@@ -21,7 +21,7 @@ const refuse = (message: string): never => {
 };
 
 /** The request's own arrival, refusing an old one whose stored date and time disagree. */
-function currentArrival(event: any) {
+export function currentArrival(event: any) {
   if (!event.timeZone || !isValidIanaZone(event.timeZone)) refuse('This event has no valid time zone, so it cannot be rescheduled.');
   const local = DateTime.fromJSDate(new Date(event.requestedDate), { zone: event.timeZone });
   if (!local.isValid || local.toFormat('HH:mm') !== event.requestedTime)

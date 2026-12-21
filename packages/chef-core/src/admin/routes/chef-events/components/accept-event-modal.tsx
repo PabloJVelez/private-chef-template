@@ -1,0 +1,108 @@
+import { useState } from "react"
+import { Button, Checkbox, FocusModal, Label, Textarea, toast } from "@medusajs/ui"
+import { refusalOf, useAdminAcceptChefEventMutation } from "../../../hooks/chef-events"
+import { useEmailEnabled } from "../../../hooks/chef-workspace"
+import type { AdminRevisedChefEventDTO } from "../../../sdk/admin-chef-events"
+
+const usd = (value: number) => value.toLocaleString("en-US", { style: "currency", currency: "USD" })
+
+/** When the event starts, in its own time zone, as the guest asked for it. */
+export const arrivalText = (event: AdminRevisedChefEventDTO) =>
+  new Date(event.requestedDate).toLocaleString("en-US", {
+    dateStyle: "full",
+    timeStyle: "short",
+    timeZone: event.timeZone || undefined,
+  }) + (event.timeZone ? ` (${event.timeZone})` : "")
+
+/**
+ * The template's Accept modal, without the ticket product (BTS-34). Accepting confirms the event at the total shown and
+ * protects its time. One click is one acceptance: its key is sent again with every retry, so it cannot apply twice.
+ */
+export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevisedChefEventDTO; onClose: () => void }) => {
+  // What the chef was looking at when deciding, and this click's key
+  const [{ revision: expectedRevision, email: recipient, totalPrice }] = useState(chefEvent)
+  const [requestKey] = useState(() => crypto.randomUUID())
+  const emailEnabled = useEmailEnabled()
+  const [emailGuest, setEmailGuest] = useState(true)
+  const [chefNotes, setChefNotes] = useState("")
+  const [problem, setProblem] = useState<{ message: string; uncertain: boolean }>()
+  const accept = useAdminAcceptChefEventMutation(chefEvent.id)
+  // A refusal or a lost answer is shown as it is, not as "this request changed" (the request is read again after either)
+  const stale = chefEvent.revision !== expectedRevision && !accept.isPending && !problem
+  const total = Number(totalPrice)
+
+  const submit = async () => {
+    setProblem(undefined)
+    try {
+      const { guestEmail } = await accept.mutateAsync({
+        expectedRevision,
+        expectedTotalPrice: total,
+        requestKey,
+        chefNotes: chefNotes.trim() || undefined,
+        emailGuest: emailEnabled === true && emailGuest,
+      })
+      toast.success("Event Accepted", {
+        description: guestEmail === "queued" ? "Its time is protected. A confirmation email is queued for the guest." : "Its time is protected. The guest was not emailed: contact them yourself.",
+        duration: 6000,
+      })
+      onClose()
+    } catch (error) {
+      const refusal = refusalOf(error)
+      setProblem(refusal
+        ? { message: refusal.message, uncertain: false }
+        : { message: "The answer was lost. Check the result: it repeats this same acceptance, which cannot apply twice.", uncertain: true })
+    }
+  }
+
+  return (
+    <FocusModal open onOpenChange={(open) => !open && !accept.isPending && onClose()}>
+      <FocusModal.Content>
+        <FocusModal.Header>
+          <FocusModal.Title>Accept Event</FocusModal.Title>
+        </FocusModal.Header>
+        <FocusModal.Body className="overflow-y-auto p-6">
+          <div className="mx-auto max-w-xl space-y-4">
+            {stale ? (
+              <p role="alert" className="text-ui-fg-error text-sm">This request changed. Review the latest details before deciding.</p>
+            ) : (
+              <>
+                <p>
+                  This confirms the event for <strong>{arrivalText(chefEvent)}</strong>, {chefEvent.partySize} guests, at{" "}
+                  <strong>{usd(total)}</strong>, and reserves its time, preparation and travel included. Other requests can then no
+                  longer be booked over it. It cannot be undone here.
+                </p>
+                <p className="text-ui-fg-subtle text-sm">No ticket or payment link is created. Arrange payment with the guest yourself.</p>
+              </>
+            )}
+            {emailEnabled === false ? (
+              <p className="text-sm">Email is off for this store, so the guest will not be told. Contact them yourself.</p>
+            ) : (
+              <div className="flex items-start gap-2">
+                <Checkbox id="accept-email-guest" checked={emailGuest} onCheckedChange={(v) => setEmailGuest(v === true)} disabled={accept.isPending || !!problem} />
+                <Label htmlFor="accept-email-guest" className="text-sm">
+                  Email a confirmation to <strong className="break-all">{recipient}</strong>
+                  {emailEnabled ? "" : " (if email is enabled)"}
+                </Label>
+              </div>
+            )}
+            <div>
+              <Label htmlFor="accept-notes">Chef Notes (Optional, private)</Label>
+              <Textarea id="accept-notes" placeholder="Only you see these notes." value={chefNotes} onChange={(e) => setChefNotes(e.target.value)} disabled={accept.isPending || !!problem} />
+            </div>
+            {problem && <p role="alert" className="text-ui-fg-error text-sm">{problem.message}</p>}
+            <div className="flex justify-end space-x-2">
+              <Button variant="secondary" onClick={onClose} disabled={accept.isPending}>{problem && !problem.uncertain ? "Close" : "Cancel"}</Button>
+              {problem && !problem.uncertain ? null : stale ? (
+                <Button variant="secondary" onClick={onClose}>Review Latest Details</Button>
+              ) : problem?.uncertain ? (
+                <Button onClick={submit} isLoading={accept.isPending}>Check Result</Button>
+              ) : (
+                <Button onClick={submit} disabled={accept.isPending || !(total > 0)} isLoading={accept.isPending}>Accept at {usd(total)}</Button>
+              )}
+            </div>
+          </div>
+        </FocusModal.Body>
+      </FocusModal.Content>
+    </FocusModal>
+  )
+}

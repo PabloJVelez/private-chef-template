@@ -5,6 +5,7 @@ import { EXPERIENCE_TYPE_MODULE } from "../../../modules/experience-type"
 import type ExperienceTypeModuleService from "../../../modules/experience-type/service"
 import { chefEventReceipt, REQUEST_UPDATED_SINCE, SUBMISSION_KEY } from "../../../modules/chef-event/submission"
 import { MedusaError } from "@medusajs/framework/utils"
+import { ACCEPTANCE_POLICY_MESSAGES, TIME_UNAVAILABLE } from "../../../lib/acceptance-messages"
 
 const attributionTouchSchema = z.object({
   utm_source: z.string().optional(),
@@ -99,6 +100,14 @@ export async function POST(
     const code = (error as { code?: string } | null)?.code
     if (code === MENU_OPTION_UNAVAILABLE || code === PARTY_SIZE_UNAVAILABLE) {
       res.status(400).json({ type: MedusaError.Types.INVALID_DATA, code, message: (error as Error).message })
+      return
+    }
+
+    // The chosen time stopped being offered after the guest saw it: since acceptance, usually because the chef accepted
+    // another request over it. The guest picks another time; this is not a server fault.
+    // Only that: a failed lookup can also end in a policy message, and must stay a server error.
+    if ((error as Error | null)?.message === ACCEPTANCE_POLICY_MESSAGES.unavailable) {
+      res.status(400).json({ type: MedusaError.Types.NOT_ALLOWED, code: TIME_UNAVAILABLE, message: (error as Error).message })
       return
     }
 
