@@ -70,6 +70,8 @@ export interface AdminChefEventDTO {
   /** Set while an acceptance is in progress (and kept on the accepted event): the attempt that owns it */
   acceptanceExecution?: string | null
   reservationPending?: boolean
+  /** A cancelled booking whose reserved time is not released yet (Phase 4.5) */
+  releasePending?: boolean
   /** The time an accepted event protects, buffers included */
   occupiedStart?: string | null
   occupiedEnd?: string | null
@@ -217,6 +219,16 @@ export class AdminChefEventsResource {
   /** Reject a pending request. `guestEmail` is `off` when nobody will tell the guest */
   reject(id: string, data: { expectedRevision: string; rejectionReason: string; chefNotes?: string }) {
     return this.change<{ guestEmail: 'queued' | 'off' }>(`${id}/reject`, data)
+  }
+
+  /** Cancel a confirmed booking and free its reserved time. The guest is not emailed. A repeat cannot apply twice */
+  cancelBooking(id: string, expectedRevision: string) {
+    return this.change<{ replayed: boolean }>(`${id}/cancel-booking`, { expectedRevision })
+  }
+
+  /** Release the time of a cancelled booking whose cancellation did not finish */
+  finishCancellation(id: string) {
+    return this.change<{ replayed: boolean }>(`${id}/cancellation/finish`, {})
   }
 
   /** Cancel a pending request. The guest is not emailed */

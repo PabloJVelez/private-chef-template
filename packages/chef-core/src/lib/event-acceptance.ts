@@ -38,6 +38,8 @@ export const TIME_TAKEN =
 export const ACCEPTANCE_ENDED =
   'This acceptance did not go through, and the request is still pending. Review it and accept again.';
 
+export const BOOKING_CANCELLED = 'This booking was cancelled. Nothing was accepted and its time stays free.';
+
 export type AcceptCommand = {
   eventId: string;
   actorId: string;
@@ -156,6 +158,10 @@ async function settleAttempt(container: Container, eventId: string, attemptId: s
   const [attempt] = await events(container).listAcceptanceAttempts({ id: attemptId, event_id: eventId }, { take: 1 });
   if (!attempt) refuse('This acceptance no longer exists. Reload the event.');
   if (attempt.state === 'aborted') throw new MedusaError(MedusaError.Types.CONFLICT, ACCEPTANCE_ENDED);
+  // Phase 4.5: a late Finish Acceptance or repeated Accept never confirms (or re-holds) a cancelled booking's time.
+  // Cancellation takes this same lock, so the two never interleave.
+  if ((await events(container).retrieveChefEvent(eventId)).status === 'cancelled')
+    throw new MedusaError(MedusaError.Types.CONFLICT, BOOKING_CANCELLED);
   const owner = { id: attemptId, ownerId: eventId, attemptId };
   if (attempt.state === 'active') {
     const event = await events(container).retrieveChefEvent(eventId);

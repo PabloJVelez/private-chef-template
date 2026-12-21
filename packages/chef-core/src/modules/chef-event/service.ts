@@ -12,7 +12,7 @@ import {
   MedusaService,
 } from '@medusajs/framework/utils';
 import ChefEventModel from './models/chef-event';
-import { alreadyChanged, EVENT_CHANGED, eventRevision, isChangeable, type EventFields, type PendingChange } from './changes';
+import { alreadyChanged, cancellationRefusal, EVENT_CHANGED, eventRevision, FINISH_ACCEPTANCE_FIRST, isChangeable, type EventFields, type PendingChange } from './changes';
 import { ACCEPTANCE_EMAIL_EVENT, ACCEPTANCE_NOTICE, GUEST_ACKNOWLEDGMENT, REJECTION_EMAIL_EVENT, REJECTION_NOTICE, REQUEST_EMAIL_ATTEMPTS, REQUEST_EMAIL_EVENT, type RequestEmail } from './emails';
 import { submissionMatches, type SubmissionCandidate, REQUEST_UPDATED_SINCE } from './submission';
 
@@ -309,6 +309,29 @@ class ChefEventModuleService extends MedusaService({
     );
     await this.updateAcceptanceAttempts({ id: input.attemptId, state: 'aborted', cleanup_completed_at: new Date() } as any, context);
     return true;
+  }
+
+  /**
+   * Phase 4.5: marks a settled booking cancelled, keeping its time, duration, price and acceptance. Only the first step:
+   * its reservation is released next, by its exact owner and attempt (lib/event-cancellation.ts). Refuses anything but a
+   * confirmed booking whose acceptance finished, with nothing paid or linked. A booking already cancelled is answered as
+   * `replayed`, whatever revision is named: the caller still releases and verifies its time.
+   */
+  @InjectTransactionManager()
+  async cancelBooking(
+    input: { id: string; expectedRevision: string },
+    @MedusaContext() context: Context<EntityManager> = {},
+  ): Promise<{ event: any; revision: string; replayed: boolean }> {
+    const before = await this.readRevisedEvent(input.id, context);
+    const { event } = before;
+    if (event.status === 'cancelled' && event.acceptanceExecution && event.acceptedAt) return { ...before, replayed: true };
+    if (before.revision !== input.expectedRevision) throw new MedusaError(MedusaError.Types.CONFLICT, EVENT_CHANGED);
+    const why = cancellationRefusal(event);
+    if (why) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, why);
+    const [attempt] = await this.listAcceptanceAttempts({ id: event.acceptanceExecution, event_id: input.id }, { take: 1 }, context);
+    if (attempt?.state !== 'finalized') throw new MedusaError(MedusaError.Types.NOT_ALLOWED, FINISH_ACCEPTANCE_FIRST);
+    await this.updateChefEvents({ id: input.id, status: 'cancelled' } as any, context);
+    return { ...(await this.readRevisedEvent(input.id, context)), replayed: false };
   }
 
   private normalizeExistingCharges(raw: unknown): ChefEventAdditionalCharge[] {

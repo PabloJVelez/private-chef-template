@@ -130,6 +130,8 @@ Differences in what a save does:
 | `schedule-edit/confirm`, `schedule-edit/recover` | `reference`: saves it, or only says whether it was saved |
 | `:id/accept` | `expectedRevision`, `expectedTotalPrice` (cents shown), `requestKey` (one per dialog), `emailGuest`, `chefNotes` (private) |
 | `:id/acceptance/resume` | nothing: finishes an acceptance that stopped part-way |
+| `:id/cancel-booking` | `expectedRevision`: cancels a confirmed booking and releases its own reservation |
+| `:id/cancellation/finish` | nothing: releases the reservation of a booking whose cancellation stopped part-way |
 
 - **Only pending requests.** There is no status field: a request can become `cancelled` by being rejected or cancelled,
   and nothing reopens or changes it afterwards. A request that an acceptance has touched is refused too.
@@ -176,7 +178,27 @@ Differences in what a save does:
   transition offers Finish Acceptance without changing the booking or queuing another notice.
 - **No ticket product, purchase link, deposit or deadline** (the template created a published digital product and
   emailed its link). The guest's notice says the chef will contact them about payment. Google sync is not ported.
-- Accepted events are read-only in this pilot. Cancellation with safe release is required before real bookings.
+- Accepted events are read-only in this pilot, apart from cancelling them.
+
+## Cancelling a confirmed booking
+
+Cancel Booking (`:id/cancel-booking`, `lib/event-cancellation.ts`) is for a settled, unpaid pilot booking: confirmed by
+an acceptance whose reservation is confirmed, with no deposit, product or event menu linked (those are refused until
+payments exist). Pending requests keep their own Cancel and Reject.
+
+- **What it does.** Under the acceptance's lock, the event becomes `cancelled` (keeping its time, duration, price and
+  acceptance), then its own reservation (the acceptance's id, owner and attempt) is released and read back. Nothing is
+  released by time range, and the event's status is never taken as proof of the release. No email is sent; the dialog
+  tells the chef to contact the guest.
+- **Stopped part-way.** A cancelled booking whose reservation is still live shows `releasePending` in Admin with
+  Finish Cancellation; repeating Cancel Booking finishes it too (`replayed`). A storage failure is an error, not success.
+  The rollback check refuses while any is unfinished (`cancelledNotReleased`). A row that is not the booking's own is
+  refused and left alone.
+- **Late actions.** Finish Acceptance and a repeated Accept on a cancelled booking are refused and never hold or
+  confirm the time again. A confirmation still queued or retrying is dropped: the subscriber requires the event to be
+  confirmed at composing and again before handing it to Resend.
+- An unfinished acceptance (confirmed, reservation still held) must be finished first.
+- No schema, index or migration change: the reservation's existing `released` state and the event's status are used.
 
 ## Request emails
 

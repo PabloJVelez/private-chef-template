@@ -13,6 +13,7 @@ import { CHEF_EVENT_MODULE } from "../../../../modules/chef-event"
 import type ChefEventModuleService from "../../../../modules/chef-event/service"
 import { SCHEDULING_MODULE } from "../../../../modules/scheduling"
 import type SchedulingModuleService from "../../../../modules/scheduling/service"
+import { releasePending } from "../../../../lib/event-cancellation"
 import { updateChefEventWorkflow } from "../../../../workflows/change-chef-event"
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
@@ -26,7 +27,9 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     )).length > 0
   // Keep ordinary reads identical to the event returned by an edit or replay.
   const chefEvent = revisedEvent(found)
-  res.json({ chefEvent: reservationPending ? { ...chefEvent, reservationPending: true } : chefEvent })
+  // Phase 4.5: a cancelled booking whose own reservation is still live (its release did not finish)
+  const releasing = await releasePending(req.scope, event)
+  res.json({ chefEvent: { ...chefEvent, ...(reservationPending ? { reservationPending: true } : {}), ...(releasing ? { releasePending: true } : {}) } })
 }
 
 export async function POST(req: MedusaRequest, res: MedusaResponse) {
