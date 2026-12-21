@@ -7,7 +7,7 @@ export const emptySettings = (): Settings => ({
   timezone: '',
   weekly: {},
   overrides: {},
-  // No Google integration in chef-core: never opt a first schedule in to conflict checks it cannot make.
+  // Not changed by saving a schedule: the server keeps the stored setting (Google Calendar panel).
   google_mode: 'internal_only',
   notice_rules: [],
 });
