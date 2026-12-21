@@ -1,6 +1,3 @@
-import {
-  scheduleSnapshot, scheduleReceipt, commitScheduleEdit, type ScheduleEditInput,
-} from './schedule-edit';
 import type { z } from '@medusajs/framework/zod';
 import { eventFilters, type calendarQuery } from '../../lib/chef-workspace/query';
 import { DEFAULT_DISPLAY_MINUTES, summaryFields, type PrivateEventRead } from '../../lib/chef-workspace/private-event';
@@ -16,8 +13,9 @@ import {
   MedusaService,
 } from '@medusajs/framework/utils';
 import ChefEventModel from './models/chef-event';
-import { GUEST_ACKNOWLEDGMENT, REQUEST_EMAIL_ATTEMPTS, REQUEST_EMAIL_EVENT, type RequestEmail } from './emails';
-import { submissionMatches, type SubmissionCandidate } from './submission';
+import { alreadyChanged, eventRevision, type EventFields, type PendingChange } from './changes';
+import { GUEST_ACKNOWLEDGMENT, REJECTION_EMAIL_EVENT, REJECTION_NOTICE, REQUEST_EMAIL_ATTEMPTS, REQUEST_EMAIL_EVENT, type RequestEmail } from './emails';
+import { submissionMatches, type SubmissionCandidate, REQUEST_UPDATED_SINCE } from './submission';
 
 /**
  * What a new request has to reach: the chef's notification and, for a store with a connected calendar, its
@@ -33,6 +31,15 @@ const CALENDAR_PAGE = 1000;
 /** A stored request answering a copy of its submission, or a conflict when the key was used for another one. */
 export function replayOrConflict(existing: any, candidate: SubmissionCandidate) {
   if (!submissionMatches(existing, candidate)) {
+    // Once the chef has edited the request, a late copy of the original submission no longer matches it. A guest told to
+    // submit again would make a second request.
+    if (candidate.expectedPricePerPerson === undefined && new Date(existing.updated_at).getTime() !== new Date(existing.created_at).getTime()) {
+      throw new MedusaError(
+        MedusaError.Types.CONFLICT,
+        'The chef already has this request and has updated it since. Do not submit it again. Contact the chef to check or change the details.',
+        REQUEST_UPDATED_SINCE,
+      );
+    }
     throw new MedusaError(
       MedusaError.Types.CONFLICT,
       candidate.expectedPricePerPerson === undefined
@@ -118,48 +125,37 @@ class ChefEventModuleService extends MedusaService({
     }
   }
 
+  /** A request with the revision a change to it has to name (changes.ts). */
   @InjectManager()
-  async readScheduleEditEvent(id: string, @MedusaContext() context: Context<EntityManager> = {}) {
-    return scheduleSnapshot(context.transactionManager ?? context.manager!, id);
+  async readRevisedEvent(id: string, @MedusaContext() context: Context<EntityManager> = {}): Promise<{ event: any; revision: string }> {
+    // The revision is read first: a change landing in between makes it too old, which refuses a later write
+    const [row] = await (context.transactionManager ?? context.manager!).execute('select * from chef_event where id = ? and deleted_at is null', [id]);
+    if (!row) throw new MedusaError(MedusaError.Types.NOT_FOUND, `Chef event with id ${id} not found`);
+    return { event: await this.retrieveChefEvent(id, {}, context), revision: eventRevision(row) };
   }
 
-  @InjectManager()
-  async readScheduleEdit(input: ScheduleEditInput, @MedusaContext() context: Context<EntityManager> = {}) {
-    return scheduleReceipt(context.transactionManager ?? context.manager!, input);
-  }
-
-  @InjectManager()
-  async editPendingSchedule(
-    input: ScheduleEditInput, rejection?: string,
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    return this.editPendingSchedule_(input, rejection, context);
-  }
-
+  /**
+   * Writes one change to a pending request, unless it was already made (`replayed`) or the request is no longer the one
+   * the chef saw. The check, the write and the guest's queued rejection email commit together or not at all.
+   */
   @InjectTransactionManager()
-  protected async editPendingSchedule_(
-    input: ScheduleEditInput, rejection?: string,
+  async changePendingEvent(
+    change: PendingChange & { set: EventFields; emailGuestRejection?: boolean },
     @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    return commitScheduleEdit(context.transactionManager!, input, rejection);
-  }
-
-  /** A crash after the dispatch claim is uncertainty, never permission to emit twice. */
-  @InjectManager()
-  async claimScheduleEditDispatch(input: ScheduleEditInput, @MedusaContext() context: Context<EntityManager> = {}) {
-    const manager = context.transactionManager ?? context.manager!;
-    const rows = await manager.execute(`update chef_event_schedule_edit set google_sync = 'unknown'
-      where id = ? and input = ?::jsonb and google_sync = 'pending' returning id`, [input.operationId, JSON.stringify(input)]);
-    return rows.length === 1;
-  }
-
-  @InjectManager()
-  async finishScheduleEditDispatch(
-    input: ScheduleEditInput, state: 'requested' | 'failed',
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    await (context.transactionManager ?? context.manager!).execute(`update chef_event_schedule_edit set google_sync = ?
-      where id = ? and input = ?::jsonb and google_sync = 'unknown'`, [state, input.operationId, JSON.stringify(input)]);
+  ): Promise<{ event: any; revision: string; replayed: boolean }> {
+    const before = await this.readRevisedEvent(change.id, context);
+    if (alreadyChanged(before.event, before.revision, change)) return { ...before, replayed: true };
+    const set: EventFields = { ...change.set };
+    if (change.emailGuestRejection) {
+      const eventBus = (this as unknown as { eventBusModuleService_?: { emit(messages: unknown, options?: Record<string, unknown>): Promise<void> } })
+        .eventBusModuleService_;
+      if (!eventBus) throw new Error('chef-event needs the event bus to record the rejection email');
+      const to = before.event.email as string;
+      set.emailHistory = [...(Array.isArray(before.event.emailHistory) ? before.event.emailHistory : []), { type: REJECTION_NOTICE, recipients: [to], queuedAt: new Date().toISOString() }];
+      await eventBus.emit({ name: REJECTION_EMAIL_EVENT, data: { chefEventId: change.id, to } }, { attempts: REQUEST_EMAIL_ATTEMPTS });
+    }
+    await this.updateChefEvents({ ...set, id: change.id } as any, context);
+    return { ...(await this.readRevisedEvent(change.id, context)), replayed: false };
   }
 
   /**
@@ -402,32 +398,6 @@ class ChefEventModuleService extends MedusaService({
       input: input.body,
       state: 'active',
     };
-  }
-
-  @InjectManager()
-  async cancelEvent(
-    input: { id: string } & Record<string, unknown>,
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    return this.cancelEvent_(input, context);
-  }
-
-  @InjectTransactionManager()
-  protected async cancelEvent_(
-    input: { id: string } & Record<string, unknown>,
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    await context.transactionManager!.execute('select id from chef_event where id = ? for update', [
-      input.id,
-    ]);
-    const event = await this.updateChefEvents({ ...input, status: 'cancelled' }, context);
-    // A cancelled unclaimed attempt cannot be resumed if this request is later reopened.
-    if (event.acceptanceExecution)
-      await context.transactionManager!.execute(
-        `update chef_event_acceptance_attempt set state = 'aborted', updated_at = now() where id = ? and event_id = ? and state = 'active'`,
-        [event.acceptanceExecution, input.id],
-      );
-    return event;
   }
 
   @InjectManager()

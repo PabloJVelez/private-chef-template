@@ -8,10 +8,10 @@ import { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { CHEF_EVENT_MODULE } from "../../../modules/chef-event"
 import type ChefEventModuleService from "../../../modules/chef-event/service"
 import { z } from "@medusajs/framework/zod"
-import { MedusaError } from "@medusajs/framework/utils"
 import { SUBMISSION_KEY } from "../../../modules/chef-event/submission"
 import { EXPERIENCE_TYPE_MODULE } from "../../../modules/experience-type"
 import type ExperienceTypeModuleService from "../../../modules/experience-type/service"
+import { explainConflicts } from "../../../lib/chef-event-http"
 import { createChefEventWorkflow } from "../../../workflows/create-chef-event"
 
 const createChefEventSchema = z.object({
@@ -66,16 +66,11 @@ export async function POST(req: MedusaRequest, res: MedusaResponse) {
     .resolve<ExperienceTypeModuleService>(EXPERIENCE_TYPE_MODULE)
     .retrieveExperienceType(input.experience_type_id)
 
-  try {
+  await explainConflicts(res, async () => {
     const { result } = await createChefEventWorkflow(req.scope).run({
       input: { ...input, eventType: experience.name, withoutNotifications: true },
     })
 
     res.status(result.replayed ? 200 : 201).json({ chefEvent: result.chefEvent })
-  } catch (error) {
-    // Medusa's generic 409 advises retrying with an Idempotency-Key. A changed price or a saved
-    // request needs a different action. Preserve the workflow's explanation, as the store route does.
-    if ((error as { type?: string } | null)?.type !== MedusaError.Types.CONFLICT) throw error
-    res.status(409).json({ type: MedusaError.Types.CONFLICT, message: (error as Error).message })
-  }
+  })
 }

@@ -1,9 +1,11 @@
 import { renderToStaticMarkup } from 'react-dom/server';
+import { chefEventRejectedEmail, type ChefEventRejectedEmailProps } from './chef-event-rejected';
 import { chefEventRequestedEmail, type ChefEventRequestedEmailProps } from './chef-event-requested';
 
 /** The template names this package renders, as the template's Resend provider lists them. */
 const templates: Record<string, (props: any) => React.ReactElement> = {
   'chef-event-requested': (props: ChefEventRequestedEmailProps) => chefEventRequestedEmail(props),
+  'chef-event-rejected': (props: ChefEventRejectedEmailProps) => chefEventRejectedEmail(props),
 };
 
 /** The doctype `@react-email/render` writes. That package is not used: it bundles an HTML formatter the Worker would carry. */

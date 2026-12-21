@@ -1,6 +1,5 @@
 import { MedusaError } from '@medusajs/framework/utils';
-import { MENU_MODULE } from '../modules/menu';
-import { STOREFRONT_VISIBLE_MENU_STATUSES } from '../modules/menu/constants';
+import { menuOffer, notOffered } from '../lib/menu-offer';
 import { chefEmailSettings } from '../lib/request-emails';
 import type { RequestEmail } from '../modules/chef-event/emails';
 import { partySizeLimits } from '../lib/party-size';
@@ -10,7 +9,7 @@ import { CHEF_EVENT_MODULE } from '../modules/chef-event';
 import { replayOrConflict } from '../modules/chef-event/service';
 import type { SubmissionCandidate } from '../modules/chef-event/submission';
 
-export const MENU_OPTION_UNAVAILABLE = 'menu_option_unavailable';
+export { MENU_OPTION_UNAVAILABLE } from '../lib/menu-offer';
 export const PARTY_SIZE_UNAVAILABLE = 'party_size_unavailable';
 
 type CreateChefEventWorkflowInput = {
@@ -98,32 +97,13 @@ const createChefEventStep = createStep(
     }
     // A retry returns the original receipt above. Only new submissions use today's menu and price policy.
     if (!input.templateProductId) throw invalid('Select a menu before submitting.');
-    const menus = container.resolve(MENU_MODULE);
-    const [menu] = await menus.listMenus(
-      { id: input.templateProductId, status: { $in: STOREFRONT_VISIBLE_MENU_STATUSES } },
-      { take: 1 },
-    );
-    if (!menu) {
-      throw new MedusaError(MedusaError.Types.INVALID_DATA, 'This menu is no longer available. Choose another menu.', MENU_OPTION_UNAVAILABLE);
-    }
-    const [price] = await menus.listMenuExperiencePrices({
-      menu_id: menu.id,
-      experience_type_id: input.experience_type_id,
-    });
-    const cents = Number(price?.price_per_person ?? 0);
-    if (!Number.isSafeInteger(cents) || cents < 0) throw new Error('The configured price could not be read');
+    const { cents, offered } = await menuOffer(container, { menuId: input.templateProductId, experienceId: input.experience_type_id });
     // Replays have already returned above. Never silently replace a reviewed rate, including
     // a switch between an explicit quote and a fixed price, on a new Admin submission.
     if (input.expectedPricePerPerson !== undefined && input.expectedPricePerPerson !== cents) {
       throw new MedusaError(MedusaError.Types.CONFLICT, 'The menu price changed. Review the updated total before submitting again.');
     }
-    if (cents === 0 && menu.allow_tbd_pricing !== true) {
-      throw new MedusaError(
-        MedusaError.Types.INVALID_DATA,
-        'This experience is not available for this menu. Choose a different menu or experience.',
-        MENU_OPTION_UNAVAILABLE,
-      );
-    }
+    if (!offered) throw notOffered();
 
     let canonicalStart = input.slotStart;
     if (!canonicalStart) {

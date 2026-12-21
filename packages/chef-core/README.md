@@ -2,7 +2,8 @@
 
 The private-chef domain as a Medusa plugin, for CF-Medusa (`cf-medusa/apps/chef-api`): the single home of the chef
 functionality that is ported. It holds **pending requests** (from the storefront, and created in Admin), the **menu,
-experience and availability editors**, and the **calendar and read-only request details** in Admin. Cloudflare Workers with one SQLite Durable Object
+experience and availability editors**, the **calendar**, and the **changes a pending request allows** (edit, reschedule,
+reject, cancel) in Admin. Cloudflare Workers with one SQLite Durable Object
 per chef is the only runtime it is released for. `apps/medusa` is unchanged and does not use this package.
 
 Build: `../../node_modules/.bin/medusa plugin:build` (after `yarn workspaces focus medusa-root @pabs/chef-core`).
@@ -22,16 +23,18 @@ It builds against this repository's Medusa 2.22.6; CF-Medusa bundles it with its
 | `workflows/create-chef-event.ts` | Copied; prices from the menu, submission keys, requests without notifications (below) |
 | `api/store/{menus,experience-types,availability}/**` | Copied (GET only, as in the template) |
 | `api/store/chef-events/route.ts` | Copied (POST only). `[id]/route.ts` and `[id]/initialize-cart` are not included |
-| `api/admin/chef-workspace/{calendar,requests}`, `api/admin/chef-events/[id]` | Copied, **GET only**: no route changes an existing event |
+| `api/admin/chef-workspace/{calendar,requests}` | Copied, GET only |
+| `api/admin/chef-events/[id]`, `[id]/reject`, `[id]/cancel`, `api/admin/chef-events/schedule-edit/**` | From the template's routes; **pending** requests only (below) |
+| `workflows/change-chef-event.ts`, `modules/chef-event/changes.ts`, `lib/event-reschedule*.ts` | From `workflows/{update,reject}-chef-event.ts` and `lib/private-event-schedule/**`, rewritten for SQLite (below) |
 | `api/admin/chef-events` | GET copied. POST creates a **pending** request only (below) |
 | `api/admin/availability/**`, `workflows/save-availability.ts`, `lib/availability/initial-notice.ts` | Copied |
 | `api/admin/{menus,experience-types}/**`, `workflows/*menu*`, `workflows/delete-experience-type.ts` | Copied; saves and deletions changed (below) |
 | `api/admin/chef-workspace/storefront` | **New**: the store's storefront origin, to preview `/assets/...` images |
 | `api/admin/chef-workspace/notifications` | **New**: whether this store sends email |
-| `emails/**` | The template's layout and request email; real content and wording changed (below) |
+| `emails/**` | The template's layout, request email and rejection notice; real content and wording changed (below) |
 | `providers/resend` | The template's Resend provider, for Workers: `fetch`, idempotency keys, and a failure throws |
-| `subscribers/chef-event-email.ts` | From `subscribers/chef-event-requested.ts`: one email per event (below) |
-| `api/middlewares.ts` | **New**: Medusa's `/admin/workflows-executions/:id/run` refuses the event-writing workflow |
+| `subscribers/chef-event-email.ts`, `chef-event-rejection-email.ts` | From `subscribers/chef-event-{requested,rejected}.ts`: one email per event (below) |
+| `api/middlewares.ts` | **New**: Medusa's `/admin/workflows-executions/:id/run` refuses the event-writing workflows |
 | `admin/**` | The template's navigation, landing page, login, order list, Menus, Experiences, Chef Events and Settings > Availability (below) |
 | `lib/admin-vite.ts` | **New**: adds `src/admin` and its dashboard overrides to an app's dashboard build |
 
@@ -49,7 +52,7 @@ module, and behaving the same on Postgres. Recheck when CF-Medusa's SQL translat
 3. `modules/chef-event/service.ts` `readCalendarEvents`: module-service reads instead of raw SQL with `interval`
    arithmetic. Same rule: a request is in the range when its own duration (60 minutes when it has none) overlaps it.
 
-Not changed because nothing calls them, so they still need porting: every acceptance, schedule-edit and reservation
+Not changed because nothing calls them, so they still need porting: every acceptance and reservation
 write (raw SQL with `for update`, Postgres exclusion constraints).
 
 ## Admin
@@ -59,7 +62,7 @@ write (raw SQL with `for update`, Postgres exclusion constraints).
 not used: it has no dashboard overrides, and the dashboard would not load its stylesheet. The pages use the
 dashboard's copies of React, the router, the query client and `@medusajs/ui`.
 
-Left out, with what they belong to: editing, accepting, rejecting and receipts of events, customized event
+Left out, with what they belong to: accepting and receipts of events, customized event
 menus, Google Calendar status and cancellation review, the order page's payout breakdown, Social Gallery, Sous Chef.
 
 Keep the template’s UI and behavior unless a deviation is explicitly approved. As in the template, open a
@@ -67,7 +70,9 @@ request directly from Month, Day or Agenda. The `GET /admin/chef-workspace/reque
 
 Differences from the template's screens:
 
-- **Request details** show the template form's tabs and fields as recorded, with nothing to submit.
+- **Request details**: a pending request is the template's form. Its date and time change through Reschedule, Reject and
+  Cancel are buttons (the template cancelled through a status field), and Additional Charges are shown as recorded. Any
+  other request is shown with nothing to submit, and a cancelled one says why it ended and whether an email was queued.
 - **Availability**: the Google Calendar panel says Unavailable and has nothing to connect, and a first schedule is saved
   as `internal_only`. The rest of the page is the template's.
 - **Create Chef Event** is the template's form with what the server decides shown and not entered: Total Price (from the
@@ -109,6 +114,33 @@ Differences in what a save does:
   changed. A different reviewed rate, deposit flag or acknowledgment choice under a saved key conflicts instead of silently
   ignoring edits.
 
+## Changes to a pending request
+
+| Route (`POST /admin/chef-events/...`) | Body |
+| --- | --- |
+| `:id` | `expectedRevision` and the changed fields |
+| `:id/reject` | `expectedRevision`, `rejectionReason` (the guest reads it), `chefNotes` (private) |
+| `:id/cancel` | `expectedRevision` |
+| `schedule-edit/preview` | `eventId`, `date`, `slotStart`: what would change, and a signed `reference` for five minutes |
+| `schedule-edit/confirm`, `schedule-edit/recover` | `reference`: saves it, or only says whether it was saved |
+
+- **Only pending requests.** There is no status field: a request can become `cancelled` by being rejected or cancelled,
+  and nothing reopens or changes it afterwards. A request that an acceptance has touched is refused too.
+- **The revision is the protection.** `GET /admin/chef-events/:id` returns a `revision`, a hash of the stored row. A
+  change names the one it was based on. Comparing it and writing are one transaction of the chef-event module, so a
+  stale tab, an old preview or a competing command gets 409 and changes nothing.
+- **A repeated command writes once.** Its first run moved the revision on, so the repeat can only be answered: `replayed`
+  when the request still shows that change, otherwise 409. This needs no table. The template's receipts
+  (`chef_event_schedule_edit`) are PostgreSQL only and do not exist in CF-Medusa stores, which are created from the
+  models. What is given up is history: after a lost answer *and* a later change, the answer is "this changed", not what
+  became of the lost command. Check Result reports uncertainty if a later change superseded the move.
+- **The price never follows an edit.** Guests, menu and experience can change and the total stays, unless the chef types
+  another (empty is "To be confirmed"). Only fields that change are held to today's rules, so an older request with
+  values that are no longer allowed can still be edited. Another experience has to be offered at the event's time.
+- **Rescheduling** offers the storefront's own arrival times and checks the chosen one again when confirming.
+- **After an edit**, a late copy of the guest's original submission no longer matches the request. It gets 409 with the
+  code `request_updated_since`, and the storefront asks the guest not to send another.
+
 ## Request emails
 
 A storefront request emails the guest and each of the chef's addresses. The app turns this on with
@@ -122,7 +154,10 @@ and turning it on later sends nothing for earlier requests.
 - **Operator stop.** If a queued email reaches the subscriber with delivery off, it fails without a delivery
   receipt. The paired Worker recognizes BullMQ's `UnrecoverableError` name and keeps the failed event and reason.
   Re-enabling does not restart that job. This is not a recall of mail the provider may already have accepted.
-- **The stored notification is the message.** A retry sends the same content under the same idempotency key. One left
+- **Outstanding guest acknowledgments:** never retarget them. Check the saved recipient and pending status before
+  composing and again before handing off a new or stored copy. If either changed, permanently fail the job without
+  a delivery receipt. A message already handed off might still arrive. Chef alerts and rejection notices are independent.
+- **The stored notification is the message.** An eligible retry sends the same content under the same idempotency key. One left
   `pending` by a crash is sent again: Medusa skips those and would report success.
 - **Content** is what was stored: the menu and experience names, the arrival in the chef's time zone, the party, and the
   price or "To be confirmed". The template showed "Custom Menu", the server's time zone and a guessed price. Name, contact
@@ -131,6 +166,13 @@ and turning it on later sends nothing for earlier requests.
   reserves no time and takes no payment.
 - The guest's queued acknowledgment is noted in the request's existing `emailHistory` (`queuedAt`, not a delivery
   receipt), so a retry with a changed choice can be refused. No column was added.
+- **Rejecting emails the guest** the chef's reason, once, as its own event (`chef-event.rejection-email-requested`) written
+  with the rejection. The template also printed the chef's private notes; here they, Notes and Special Requirements are
+  not passed to the email. The route answers `guestEmail: "queued"` or, with email off, `"off"`: neither says it
+  arrived. Edits, reschedules and cancellations email nobody, as in the template. Save or discard edits
+  before Reject or Cancel. The confirmation names the saved recipient when email is enabled.
+- A guest acknowledgment that is first written after the chef edited the request leaves out Notes and Special
+  Requirements, as they may no longer be the guest's words. An eligible retry keeps the original content.
 
 ## Submission keys (one request per storefront submission)
 

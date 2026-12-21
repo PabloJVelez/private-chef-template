@@ -1,5 +1,6 @@
 import type { Client } from '@medusajs/js-sdk'
 
+import type { EventChanges } from '../../lib/chef-event-changes'
 import {
   sortCalendarStatuses,
   type ChefEventCalendarStatus,
@@ -90,6 +91,19 @@ export interface AdminChefEventDTO {
   updatedAt: Date
 }
 
+/** A request as its detail route returns it. `revision` names this exact version in the next change. */
+export type AdminRevisedChefEventDTO = AdminChefEventDTO & { revision: string }
+
+type Arrival = { date: string; time: string; timezone: string; instant: string }
+export interface AdminReschedulePreview {
+  reference: string
+  expiresAt: string
+  eventId: string
+  current: Arrival
+  proposed: Arrival
+  reserved: false
+}
+
 export interface AdminListChefEventsQuery {
   limit?: number
   offset?: number
@@ -135,7 +149,7 @@ export interface AdminCreateChefEventDTO {
   submission_key?: string
 }
 
-/** Reads, and creating a pending request: chef-core has no Admin route that changes an existing one. */
+/** Reads, creating a pending request, and the changes a pending one allows. */
 export class AdminChefEventsResource {
   constructor(private client: Client) {}
 
@@ -179,9 +193,43 @@ export class AdminChefEventsResource {
    * @returns Chef event details
    */
   async retrieve(id: string) {
-    const response = await this.client.fetch<{ chefEvent: AdminChefEventDTO }>(`/admin/chef-events/${id}`, {
+    const response = await this.client.fetch<{ chefEvent: AdminRevisedChefEventDTO }>(`/admin/chef-events/${id}`, {
       method: 'GET',
     })
     return response.chefEvent
+  }
+
+  private change<T = unknown>(path: string, body: object) {
+    return this.client.fetch<{ chefEvent: AdminRevisedChefEventDTO } & T>(`/admin/chef-events/${path}`, { method: 'POST', body })
+  }
+
+  /** Change the details of a pending request: only the fields given */
+  update(id: string, expectedRevision: string, changes: EventChanges) {
+    return this.change(id, { ...changes, expectedRevision })
+  }
+
+  /** Reject a pending request. `guestEmail` is `off` when nobody will tell the guest */
+  reject(id: string, data: { expectedRevision: string; rejectionReason: string; chefNotes?: string }) {
+    return this.change<{ guestEmail: 'queued' | 'off' }>(`${id}/reject`, data)
+  }
+
+  /** Cancel a pending request. The guest is not emailed */
+  cancel(id: string, expectedRevision: string) {
+    return this.change(`${id}/cancel`, { expectedRevision })
+  }
+
+  /** What moving a pending request to an offered time would do */
+  previewReschedule(data: { eventId: string; date: string; slotStart: string }) {
+    return this.client.fetch<AdminReschedulePreview>(`/admin/chef-events/schedule-edit/preview`, { method: 'POST', body: data })
+  }
+
+  /** Save a preview. Sending it again cannot move the event twice */
+  confirmReschedule(reference: string) {
+    return this.change(`schedule-edit/confirm`, { reference })
+  }
+
+  /** Whether a confirmation was saved, when its answer was lost */
+  recoverReschedule(reference: string) {
+    return this.change<{ saved: boolean }>(`schedule-edit/recover`, { reference })
   }
 }

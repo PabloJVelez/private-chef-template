@@ -125,7 +125,11 @@ export const action = async (actionArgs: ActionFunctionArgs) => {
     if (error instanceof ChefEventSubmissionConflictError) {
       return {
         errors: {
-          root: { message: 'This form was already used to send a different request. Reload the page to start a new one.' },
+          root: {
+            message: error.updatedSince
+              ? 'Your chef already has this request and has updated it since. Please do not send it again. Contact the chef to check or change the details.'
+              : 'This form was already used to send a different request. Reload the page to start a new one.',
+          },
         },
         status: 409,
       };

@@ -13,3 +13,13 @@ export const REQUEST_EMAIL_ATTEMPTS = 12;
 export const GUEST_ACKNOWLEDGMENT = 'request_acknowledgment';
 export const guestAcknowledgmentQueued = (chefEvent: Record<string, any>): boolean =>
   Array.isArray(chefEvent.emailHistory) && chefEvent.emailHistory.some((e: any) => e?.type === GUEST_ACKNOWLEDGMENT);
+
+/**
+ * The guest's rejection notice. Its own event name, not another `kind` of the one above: a build from before it has no
+ * handler for this name, where it would have read an unknown kind as the chef's alert, private fields included.
+ */
+export const REJECTION_EMAIL_EVENT = 'chef-event.rejection-email-requested';
+/** The `emailHistory` entry that says the rejection email was queued with the rejection (not that it arrived). */
+export const REJECTION_NOTICE = 'rejection_notice';
+export const rejectionEmailQueued = (chefEvent: Record<string, any>): boolean =>
+  Array.isArray(chefEvent.emailHistory) && chefEvent.emailHistory.some((e: any) => e?.type === REJECTION_NOTICE);
