@@ -52,7 +52,7 @@ export const useAdminCancelChefEventMutation = (id: string) =>
   useChangeChefEvent(id, (expectedRevision: string) => sdk.admin.chefEvents.cancel(id, expectedRevision))
 
 export const useAdminAcceptChefEventMutation = (id: string) =>
-  useChangeChefEvent(id, (data: { expectedRevision: string; expectedTotalPrice: number; requestKey: string; chefNotes?: string; emailGuest: boolean }) =>
+  useChangeChefEvent(id, (data: { expectedRevision: string; expectedTotalPrice: number; expectedDurationMinutes: number; requestKey: string; chefNotes?: string; emailGuest: boolean }) =>
     sdk.admin.chefEvents.accept(id, data))
 
 export const useAdminResumeAcceptanceMutation = (id: string) =>

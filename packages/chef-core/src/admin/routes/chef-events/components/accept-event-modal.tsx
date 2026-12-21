@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { Button, Checkbox, FocusModal, Label, Textarea, toast } from "@medusajs/ui"
 import { refusalOf, useAdminAcceptChefEventMutation } from "../../../hooks/chef-events"
+import { useAdminRetrieveExperienceType } from "../../../hooks/experience-types"
 import { useEmailEnabled } from "../../../hooks/chef-workspace"
 import type { AdminRevisedChefEventDTO } from "../../../sdk/admin-chef-events"
 
@@ -22,6 +23,9 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
   // What the chef was looking at when deciding, and this click's key
   const [{ revision: expectedRevision, email: recipient, totalPrice }] = useState(chefEvent)
   const [requestKey] = useState(() => crypto.randomUUID())
+  const experience = useAdminRetrieveExperienceType(chefEvent.experience_type_id ?? "")
+  const [reviewed, setReviewed] = useState<number>()
+  const [submitted, setSubmitted] = useState<{ minutes: number; email: boolean }>()
   const emailEnabled = useEmailEnabled()
   const [emailGuest, setEmailGuest] = useState(true)
   const [chefNotes, setChefNotes] = useState("")
@@ -30,16 +34,24 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
   // A refusal or a lost answer is shown as it is, not as "this request changed" (the request is read again after either)
   const stale = chefEvent.revision !== expectedRevision && !accept.isPending && !problem
   const total = Number(totalPrice)
+  // A lost response must replay exactly what was submitted, even if settings were reloaded.
+  const minutes = submitted?.minutes ?? experience.data?.duration_minutes
+  const changed = minutes !== chefEvent.estimatedDuration
+  const ready = !!minutes && !experience.isFetching && !experience.isError && (!changed || reviewed === minutes)
 
   const submit = async () => {
+    if (!minutes || (!submitted && !ready)) return
+    const choice = submitted ?? { minutes, email: emailEnabled === true && emailGuest }
+    setSubmitted(choice)
     setProblem(undefined)
     try {
       const { guestEmail } = await accept.mutateAsync({
         expectedRevision,
         expectedTotalPrice: total,
+        expectedDurationMinutes: choice.minutes,
         requestKey,
         chefNotes: chefNotes.trim() || undefined,
-        emailGuest: emailEnabled === true && emailGuest,
+        emailGuest: choice.email,
       })
       toast.success("Event Accepted", {
         description: guestEmail === "queued" ? "Its time is protected. A confirmation email is queued for the guest." : "Its time is protected. The guest was not emailed: contact them yourself.",
@@ -71,6 +83,18 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
                   <strong>{usd(total)}</strong>, and reserves its time, preparation and travel included. Other requests can then no
                   longer be booked over it. It cannot be undone here.
                 </p>
+                {!minutes || (!submitted && experience.isError) ? (
+                  <p role="status">{experience.isFetching ? "Checking duration…" : "Duration unavailable. Check the experience before accepting."}</p>
+                ) : changed ? (
+                  <div className="flex items-start gap-2">
+                    <Checkbox id="review-duration" checked={reviewed === minutes} disabled={!!submitted}
+                      onCheckedChange={(value) => setReviewed(value === true ? minutes : undefined)} />
+                    <Label htmlFor="review-duration">
+                      {chefEvent.estimatedDuration ? `This request was for ${chefEvent.estimatedDuration} minutes. ` : ""}
+                      Use the current duration of {minutes} minutes for this booking.
+                    </Label>
+                  </div>
+                ) : <p>Duration: {minutes} minutes.</p>}
                 <p className="text-ui-fg-subtle text-sm">No ticket or payment link is created. Arrange payment with the guest yourself.</p>
               </>
             )}
@@ -97,7 +121,7 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
               ) : problem?.uncertain ? (
                 <Button onClick={submit} isLoading={accept.isPending}>Check Result</Button>
               ) : (
-                <Button onClick={submit} disabled={accept.isPending || !(total > 0)} isLoading={accept.isPending}>Accept at {usd(total)}</Button>
+                <Button onClick={submit} disabled={accept.isPending || !ready || !(total > 0)} isLoading={accept.isPending}>Accept at {usd(total)}</Button>
               )}
             </div>
           </div>

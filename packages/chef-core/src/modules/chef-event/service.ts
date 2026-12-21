@@ -275,6 +275,9 @@ class ChefEventModuleService extends MedusaService({
       acceptanceToken: null,
       acceptedAt: new Date(),
       acceptedBy: input.acceptedBy,
+      // The calendar uses the appointment duration, not the buffered reservation.
+      // Change it only on success: losing an attempt must preserve the original request.
+      estimatedDuration: event.availabilitySnapshot?.duration_minutes ?? event.estimatedDuration,
       chefNotes: input.chefNotes,
       sendAcceptanceEmail: input.emailGuest,
     };

@@ -69,6 +69,7 @@ export interface AdminChefEventDTO {
   productId?: string
   /** Set while an acceptance is in progress (and kept on the accepted event): the attempt that owns it */
   acceptanceExecution?: string | null
+  reservationPending?: boolean
   /** The time an accepted event protects, buffers included */
   occupiedStart?: string | null
   occupiedEnd?: string | null
@@ -224,7 +225,7 @@ export class AdminChefEventsResource {
   }
 
   /** Accept a pending request at the total shown, protecting its time. Sending the same key again cannot accept twice */
-  accept(id: string, data: { expectedRevision: string; expectedTotalPrice: number; requestKey: string; chefNotes?: string; emailGuest: boolean }) {
+  accept(id: string, data: { expectedRevision: string; expectedTotalPrice: number; expectedDurationMinutes: number; requestKey: string; chefNotes?: string; emailGuest: boolean }) {
     return this.change<{ guestEmail: 'queued' | 'off'; replayed: boolean }>(`${id}/accept`, data)
   }
 

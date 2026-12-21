@@ -24,7 +24,7 @@ It builds against this repository's Medusa 2.22.6; CF-Medusa bundles it with its
 | `api/store/{menus,experience-types,availability}/**` | Copied (GET only, as in the template) |
 | `api/store/chef-events/route.ts` | Copied (POST only). `[id]/route.ts` and `[id]/initialize-cart` are not included |
 | `api/admin/chef-workspace/{calendar,requests}` | Copied, GET only |
-| `api/admin/chef-events/[id]`, `[id]/reject`, `[id]/cancel`, `[id]/accept`, `[id]/acceptance/resume`, `api/admin/chef-events/schedule-edit/**` | From the template's routes; **pending** requests only (below) |
+| `api/admin/chef-events/[id]`, `[id]/reject`, `[id]/cancel`, `[id]/accept`, `[id]/acceptance/resume`, `api/admin/chef-events/schedule-edit/**` | From the template's routes; Accept applies to pending requests; resume can also reconcile a final hold (below) |
 | `workflows/change-chef-event.ts`, `modules/chef-event/changes.ts`, `lib/event-reschedule*.ts` | From `workflows/{update,reject}-chef-event.ts` and `lib/private-event-schedule/**`, rewritten for SQLite (below) |
 | `api/admin/chef-events` | GET copied. POST creates a **pending** request only (below) |
 | `api/admin/availability/**`, `workflows/save-availability.ts`, `lib/availability/initial-notice.ts` | Copied |
@@ -154,24 +154,29 @@ Differences in what a save does:
 
 - **Checked again when accepting:** the revision, that it is still pending and untouched, its experience, a total above
   zero and equal to the one the chef saw, that its arrival is still offered (ignoring itself) and its time zone. A
-  refusal writes nothing.
+  refusal before an attempt starts writes nothing. The dialog shows the experience duration. If it differs from the
+  request the chef must explicitly accept the new duration. The server checks that review (older clients can only
+  accept the request's unchanged duration) and saves it with confirmation, never on a losing attempt.
 - **The whole interval is protected:** preparation and travel before arrival, the experience, cleanup and travel
   after, as the storefront computes it. Both Admin and the storefront stop offering any time that overlaps it.
 - **Steps**, each its own transaction: *begin* (an attempt row, and the request marked with it: from here nothing else
   can change it), *claim* (the reservation, refused if any live one overlaps), *finish* (confirmed, and the guest's
   notice queued in the same transaction), *confirm* the reservation. The attempt id comes from the event, the actor
   and the dialog's `requestKey`.
-- **Only one of two overlapping requests can be accepted.** The other gets 409 and stays pending, untouched: the chef
+- **Only one of two overlapping requests can be accepted.** The other is refused and stays pending: the chef
   can reschedule or reject it. Adjacent times (one ends as the other begins) do not overlap; other chefs are separate
   stores.
 - **Repeats and lost answers.** The same `requestKey` and body continue or answer the same attempt (`replayed`), never a
   second one. A different body with that key is 409. A new key on an accepted event is refused.
-- **Stopped part-way** (a crash, a failed write): the request shows "being accepted" and offers only Finish
-  Acceptance (`:id/acceptance/resume`). Finishing continues from where it stopped. If the time was taken meanwhile it
-  goes back to pending, releasing nothing of the other request's.
+- **Stopped part-way:** Finish Acceptance (`:id/acceptance/resume`) and same-key retries check for an existing
+  reservation. Without a hold, the current schedule, interval, time zone and duration must still agree. A policy
+  refusal returns only that request to pending. A storage error is not a policy refusal; retry it. Medusa's locking
+  service serializes settlement of the same attempt inside the store, not competing bookings across events.
+  An owned hold stays protected even if the schedule changes. A confirmed event whose hold still needs the last
+  transition offers Finish Acceptance without changing the booking or queuing another notice.
 - **No ticket product, purchase link, deposit or deadline** (the template created a published digital product and
   emailed its link). The guest's notice says the chef will contact them about payment. Google sync is not ported.
-- Accepted events are read-only here; cancelling one is not ported.
+- Accepted events are read-only in this pilot. Cancellation with safe release is required before real bookings.
 
 ## Request emails
 

@@ -28,19 +28,29 @@ export const AcceptanceInProgress = ({ chefEvent }: { chefEvent: AdminRevisedChe
     setProblem(undefined)
     try {
       const { guestEmail } = await resume.mutateAsync(undefined)
+      if (chefEvent.reservationPending) {
+        toast.success("Reservation updated", { description: "The confirmed time is protected. No new email was queued." })
+        return
+      }
       toast.success("Event Accepted", {
         description: guestEmail === "queued" ? "Its time is protected. A confirmation email is queued for the guest." : "Its time is protected. The guest was not emailed.",
         duration: 6000,
       })
     } catch (error) {
-      setProblem(refusalOf(error)?.message ?? "The answer was lost. Finish it again: it cannot apply twice.")
+      const refusal = refusalOf(error)
+      // A conflict can restore the pending form and remove this panel during the refetch.
+      if (refusal?.status === 409) toast.error("Acceptance not completed", { description: refusal.message, duration: 8000 })
+      else setProblem(refusal?.message ?? "The answer was lost. Finish it again: it cannot apply twice.")
     }
   }
   return (
     <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-ui-tag-orange-border bg-ui-tag-orange-bg px-4 py-3">
       <div className="space-y-1">
-        <Text size="small" weight="plus">This request is being accepted, but that did not finish.</Text>
-        <Text size="small">Finish it to confirm the event. If its time was taken meanwhile, it goes back to pending instead. Nothing else can change it until then.</Text>
+        {chefEvent.reservationPending ? (
+          <Text size="small">This event is confirmed and its time is protected. Finish updating the reservation without sending another email.</Text>
+        ) : (
+          <Text size="small">Acceptance was interrupted. Finish it to confirm the event. If the time is no longer available as reviewed, the request goes back to pending.</Text>
+        )}
         {problem && <Text size="small" className="text-ui-fg-error" role="alert">{problem}</Text>}
       </div>
       <Button size="small" onClick={finish} isLoading={resume.isPending}>Finish Acceptance</Button>

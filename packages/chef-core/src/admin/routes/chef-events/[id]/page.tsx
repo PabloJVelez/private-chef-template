@@ -87,7 +87,7 @@ const ChefEventDetailPage = () => {
       </div>
 
       <div className="p-6 space-y-6">
-        {accepting && <AcceptanceInProgress chefEvent={chefEvent} />}
+        {(accepting || chefEvent.reservationPending) && <AcceptanceInProgress chefEvent={chefEvent} />}
         {chefEvent.status === "confirmed" && <AcceptedTime chefEvent={chefEvent} />}
         <Body
           key={chefEvent.id}
