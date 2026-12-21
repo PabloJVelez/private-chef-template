@@ -48,6 +48,8 @@ export const AdditionalCharges = ({ chefEvent }: { chefEvent: AdminChefEventDTO 
 /** Why a cancelled request ended, and what the guest was sent about it. */
 const Ending = ({ chefEvent }: { chefEvent: AdminChefEventDTO }) => {
   if (chefEvent.status !== "cancelled") return null
+  if (chefEvent.acceptedAt || chefEvent.acceptanceExecution)
+    return <p className="text-sm">No cancellation email was sent. Contact the guest directly.</p>
   if (!chefEvent.rejectionReason) return <p className="text-sm">This request was cancelled. The guest was not emailed.</p>
   return (
     <div className="space-y-4">

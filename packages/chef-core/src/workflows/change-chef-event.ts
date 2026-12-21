@@ -12,6 +12,7 @@ import { requireSlot } from '../lib/availability/query';
 import { AvailabilityPolicyError } from '../lib/availability/policy-error';
 import type { EventChanges } from '../lib/chef-event-changes';
 import { acceptEvent, resumeAcceptance, type AcceptCommand } from '../lib/event-acceptance';
+import { cancelBooking, finishCancellation } from '../lib/event-cancellation';
 import { confirmReschedule } from '../lib/event-reschedule';
 import type { RescheduleCommand } from '../lib/event-reschedule-reference';
 import { menuOffer, notOffered } from '../lib/menu-offer';
@@ -103,3 +104,15 @@ const resumeAcceptanceStep = createStep('resume-chef-event-acceptance-step', asy
   new StepResponse(await resumeAcceptance(container, id)));
 export const resumeChefEventAcceptanceWorkflow = createWorkflow('resume-chef-event-acceptance-workflow', (input: { id: string }) =>
   new WorkflowResponse(resumeAcceptanceStep(input)));
+
+// Phase 4.5: cancelling a confirmed booking frees its time (lib/event-cancellation.ts). One step each, no compensation:
+// a stop part-way is finished by running it again.
+const cancelBookingStep = createStep('cancel-chef-event-booking-step', async (input: { eventId: string; expectedRevision: string }, { container }) =>
+  new StepResponse(await cancelBooking(container, input)));
+export const cancelChefEventBookingWorkflow = createWorkflow('cancel-chef-event-booking-workflow', (input: { eventId: string; expectedRevision: string }) =>
+  new WorkflowResponse(cancelBookingStep(input)));
+
+const finishCancellationStep = createStep('finish-chef-event-cancellation-step', async ({ id }: { id: string }, { container }) =>
+  new StepResponse(await finishCancellation(container, id)));
+export const finishChefEventCancellationWorkflow = createWorkflow('finish-chef-event-cancellation-workflow', (input: { id: string }) =>
+  new WorkflowResponse(finishCancellationStep(input)));

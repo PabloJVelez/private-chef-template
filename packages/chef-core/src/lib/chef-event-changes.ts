@@ -30,6 +30,8 @@ export type EventChanges = z.infer<typeof eventChanges>;
 const revision = z.string().regex(/^[a-f0-9]{32}$/, 'Invalid revision');
 export const updateEventBody = eventChanges.extend({ expectedRevision: revision });
 export const cancelEventBody = z.strictObject({ expectedRevision: revision });
+/** Cancelling a confirmed booking (Phase 4.5): the revision the chef was looking at, nothing else. */
+export const cancelBookingBody = z.strictObject({ expectedRevision: revision });
 export const rejectEventBody = z.strictObject({
   expectedRevision: revision,
   /** The guest reads this. */

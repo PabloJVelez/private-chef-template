@@ -6,6 +6,7 @@ import { ChefEventEditForm } from "../components/chef-event-edit-form"
 import { EndEventModal } from "../components/end-event-modal"
 import { AcceptEventModal } from "../components/accept-event-modal"
 import { AcceptanceInProgress, AcceptedTime } from "../components/acceptance-status"
+import { CancelBookingModal, CancelledBooking, cancelBookingBlocked } from "../components/cancel-booking"
 import { ChefEventDetails } from "../components/chef-event-details"
 import { MenuDetails } from "../components/menu-details"
 import { AttributionDetails } from "../components/attribution-details"
@@ -37,7 +38,7 @@ const ChefEventDetailPage = () => {
   const { id } = useParams<{ id: string }>()
   const { data: chefEvent, isLoading } = useAdminRetrieveChefEvent(id!)
   const [endBlocked, setEndBlocked] = useState(false)
-  const [ending, setEnding] = useState<"accept" | "reject" | "cancel" | null>(null)
+  const [ending, setEnding] = useState<"accept" | "reject" | "cancel" | "cancel-booking" | null>(null)
 
   if (isLoading) {
     return (
@@ -59,6 +60,8 @@ const ChefEventDetailPage = () => {
   const accepting = chefEvent.status === "pending" && Boolean(chefEvent.acceptanceExecution)
   const isPending = chefEvent.status === "pending" && !accepting
   const Body = isPending ? ChefEventEditForm : ChefEventDetails
+  const booked = chefEvent.status === "confirmed" && Boolean(chefEvent.acceptanceExecution)
+  const bookingBlocked = booked ? cancelBookingBlocked(chefEvent) : null
   return (
     <Container className="divide-y p-0">
       <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
@@ -84,11 +87,20 @@ const ChefEventDetailPage = () => {
             </Button>
           </div>
         )}
+        {booked && (
+          <div className="flex items-center gap-2">
+            {bookingBlocked && <span className="text-sm text-ui-fg-subtle">{bookingBlocked}</span>}
+            <Button variant="danger" size="small" disabled={Boolean(bookingBlocked)} onClick={() => setEnding("cancel-booking")}>
+              Cancel Booking
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="p-6 space-y-6">
         {(accepting || chefEvent.reservationPending) && <AcceptanceInProgress chefEvent={chefEvent} />}
         {chefEvent.status === "confirmed" && <AcceptedTime chefEvent={chefEvent} />}
+        {chefEvent.status === "cancelled" && <CancelledBooking chefEvent={chefEvent} />}
         <Body
           key={chefEvent.id}
           onEndBlockedChange={setEndBlocked}
@@ -103,7 +115,8 @@ const ChefEventDetailPage = () => {
       {/* Block opening on unsaved edits, but keep an open decision pinned to its original revision. */}
       {/* stays open once opened, even if the request is read again as accepted: a lost answer is resolved in it */}
       {ending === "accept" && <AcceptEventModal chefEvent={chefEvent} onClose={() => setEnding(null)} />}
-      {isPending && ending && ending !== "accept" && <EndEventModal action={ending} chefEvent={chefEvent} onClose={() => setEnding(null)} />}
+      {ending === "cancel-booking" && <CancelBookingModal chefEvent={chefEvent} onClose={() => setEnding(null)} />}
+      {isPending && (ending === "reject" || ending === "cancel") && <EndEventModal action={ending} chefEvent={chefEvent} onClose={() => setEnding(null)} />}
     </Container>
   )
 }

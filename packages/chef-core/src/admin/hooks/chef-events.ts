@@ -48,6 +48,12 @@ export const useAdminUpdateChefEventMutation = (id: string) =>
 export const useAdminRejectChefEventMutation = (id: string) =>
   useChangeChefEvent(id, (data: { expectedRevision: string; rejectionReason: string; chefNotes?: string }) => sdk.admin.chefEvents.reject(id, data))
 
+export const useAdminCancelBookingMutation = (id: string) =>
+  useChangeChefEvent(id, (expectedRevision: string) => sdk.admin.chefEvents.cancelBooking(id, expectedRevision))
+
+export const useAdminFinishCancellationMutation = (id: string) =>
+  useChangeChefEvent(id, () => sdk.admin.chefEvents.finishCancellation(id))
+
 export const useAdminCancelChefEventMutation = (id: string) =>
   useChangeChefEvent(id, (expectedRevision: string) => sdk.admin.chefEvents.cancel(id, expectedRevision))
 
