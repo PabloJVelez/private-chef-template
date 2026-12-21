@@ -11,11 +11,22 @@ import { explainConflicts, revisedEvent } from "../../../../lib/chef-event-http"
 import { parseQuery } from "../../../../lib/chef-workspace/query"
 import { CHEF_EVENT_MODULE } from "../../../../modules/chef-event"
 import type ChefEventModuleService from "../../../../modules/chef-event/service"
+import { SCHEDULING_MODULE } from "../../../../modules/scheduling"
+import type SchedulingModuleService from "../../../../modules/scheduling/service"
 import { updateChefEventWorkflow } from "../../../../workflows/change-chef-event"
 
 export async function GET(req: MedusaRequest, res: MedusaResponse) {
   const found = await req.scope.resolve<ChefEventModuleService>(CHEF_EVENT_MODULE).readRevisedEvent(req.params.id)
-  res.json({ chefEvent: revisedEvent(found) })
+  // The event and email intent can commit just before the final hold transition is interrupted.
+  const { event } = found
+  const reservationPending = event.status === "confirmed" && !!event.acceptanceExecution &&
+    (await req.scope.resolve<SchedulingModuleService>(SCHEDULING_MODULE).listReservations(
+      { id: event.acceptanceExecution, owner_id: event.id, attempt_id: event.acceptanceExecution, state: "held" },
+      { select: ["id"], take: 1 },
+    )).length > 0
+  // Keep ordinary reads identical to the event returned by an edit or replay.
+  const chefEvent = revisedEvent(found)
+  res.json({ chefEvent: reservationPending ? { ...chefEvent, reservationPending: true } : chefEvent })
 }
 
 export async function POST(req: MedusaRequest, res: MedusaResponse) {

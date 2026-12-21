@@ -4,6 +4,8 @@ import { Badge, Button, Container, Heading } from "@medusajs/ui"
 import { useParams, type UIMatch } from "react-router-dom"
 import { ChefEventEditForm } from "../components/chef-event-edit-form"
 import { EndEventModal } from "../components/end-event-modal"
+import { AcceptEventModal } from "../components/accept-event-modal"
+import { AcceptanceInProgress, AcceptedTime } from "../components/acceptance-status"
 import { ChefEventDetails } from "../components/chef-event-details"
 import { MenuDetails } from "../components/menu-details"
 import { AttributionDetails } from "../components/attribution-details"
@@ -27,14 +29,15 @@ const ChefEventDetailBreadcrumb = (props: UIMatch<unknown>) => {
 }
 
 /**
- * The template's event page. A pending request can be edited, rescheduled, rejected and cancelled; any other is shown as
- * recorded. Accepting, receipts, customizing the menu and resending email belong to later phases: no route does them.
+ * The template's event page. A pending request can be edited, rescheduled, accepted, rejected and cancelled; any other is
+ * shown as recorded. A request whose acceptance did not finish can only be finished. Tickets, receipts, customizing the
+ * menu and resending email belong to later phases: no route does them.
  */
 const ChefEventDetailPage = () => {
   const { id } = useParams<{ id: string }>()
   const { data: chefEvent, isLoading } = useAdminRetrieveChefEvent(id!)
   const [endBlocked, setEndBlocked] = useState(false)
-  const [ending, setEnding] = useState<"reject" | "cancel" | null>(null)
+  const [ending, setEnding] = useState<"accept" | "reject" | "cancel" | null>(null)
 
   if (isLoading) {
     return (
@@ -52,7 +55,9 @@ const ChefEventDetailPage = () => {
     )
   }
 
-  const isPending = chefEvent.status === "pending"
+  // Being accepted: nothing else may change it until that acceptance is finished
+  const accepting = chefEvent.status === "pending" && Boolean(chefEvent.acceptanceExecution)
+  const isPending = chefEvent.status === "pending" && !accepting
   const Body = isPending ? ChefEventEditForm : ChefEventDetails
   return (
     <Container className="divide-y p-0">
@@ -67,18 +72,23 @@ const ChefEventDetailPage = () => {
         </div>
         {isPending && (
           <div className="flex items-center gap-2">
-            {endBlocked && <span className="text-sm text-ui-fg-subtle">Save or discard edits before ending the request.</span>}
+            {endBlocked && <span className="text-sm text-ui-fg-subtle">Save or discard edits before deciding on the request.</span>}
             <Button variant="secondary" size="small" disabled={endBlocked} onClick={() => setEnding("cancel")}>
               Cancel Event
             </Button>
             <Button variant="danger" size="small" disabled={endBlocked} onClick={() => setEnding("reject")}>
               Reject Event
             </Button>
+            <Button size="small" disabled={endBlocked} onClick={() => setEnding("accept")}>
+              Accept Event
+            </Button>
           </div>
         )}
       </div>
 
       <div className="p-6 space-y-6">
+        {(accepting || chefEvent.reservationPending) && <AcceptanceInProgress chefEvent={chefEvent} />}
+        {chefEvent.status === "confirmed" && <AcceptedTime chefEvent={chefEvent} />}
         <Body
           key={chefEvent.id}
           onEndBlockedChange={setEndBlocked}
@@ -91,7 +101,9 @@ const ChefEventDetailPage = () => {
       </div>
 
       {/* Block opening on unsaved edits, but keep an open decision pinned to its original revision. */}
-      {isPending && ending && <EndEventModal action={ending} chefEvent={chefEvent} onClose={() => setEnding(null)} />}
+      {/* stays open once opened, even if the request is read again as accepted: a lost answer is resolved in it */}
+      {ending === "accept" && <AcceptEventModal chefEvent={chefEvent} onClose={() => setEnding(null)} />}
+      {isPending && ending && ending !== "accept" && <EndEventModal action={ending} chefEvent={chefEvent} onClose={() => setEnding(null)} />}
     </Container>
   )
 }

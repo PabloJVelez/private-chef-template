@@ -23,3 +23,13 @@ export const REJECTION_EMAIL_EVENT = 'chef-event.rejection-email-requested';
 export const REJECTION_NOTICE = 'rejection_notice';
 export const rejectionEmailQueued = (chefEvent: Record<string, any>): boolean =>
   Array.isArray(chefEvent.emailHistory) && chefEvent.emailHistory.some((e: any) => e?.type === REJECTION_NOTICE);
+
+/**
+ * The guest's notice that the chef accepted the request. Its own event name, like the rejection's: a build from before
+ * it has no handler for it, and drops it instead of reading it as another kind of email.
+ */
+export const ACCEPTANCE_EMAIL_EVENT = 'chef-event.acceptance-email-requested';
+/** The `emailHistory` entry that says the acceptance notice was queued with the acceptance (not that it arrived). */
+export const ACCEPTANCE_NOTICE = 'acceptance_notice';
+export const acceptanceEmailQueued = (chefEvent: Record<string, any>): boolean =>
+  Array.isArray(chefEvent.emailHistory) && chefEvent.emailHistory.some((e: any) => e?.type === ACCEPTANCE_NOTICE);

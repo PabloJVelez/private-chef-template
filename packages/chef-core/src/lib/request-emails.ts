@@ -7,10 +7,11 @@ import { createHash } from 'node:crypto';
 import { Modules } from '@medusajs/framework/utils';
 import { EXPERIENCE_TYPE_MODULE } from '../modules/experience-type';
 import { MENU_MODULE } from '../modules/menu';
+import type { ChefEventAcceptedEmailProps } from '../emails/chef-event-accepted';
 import type { ChefEventRejectedEmailProps } from '../emails/chef-event-rejected';
 import type { ChefEventRequestedEmailProps } from '../emails/chef-event-requested';
 import { requestedStartInEventZone, resolveChefEventDisplayZone } from './chef-event-datetime-display';
-import { REJECTION_EMAIL_EVENT, REQUEST_EMAIL_EVENT, type RequestEmail } from '../modules/chef-event/emails';
+import { ACCEPTANCE_EMAIL_EVENT, REJECTION_EMAIL_EVENT, REQUEST_EMAIL_EVENT, type RequestEmail } from '../modules/chef-event/emails';
 import { CHEF_PROFILE_METADATA } from './provisioning/constants';
 import type { ChefProfile } from './provisioning/schema';
 
@@ -40,6 +41,8 @@ export function chefEmailSettings(container: Container): ChefEmailSettings | nul
  */
 const addressKey = (to: string) => createHash('sha256').update(to.toLowerCase()).digest('hex').slice(0, 32);
 export const requestEmailKey = (chefEventId: string, { kind, to }: RequestEmail) => `chef-event-requested/${chefEventId}/${kind}/${addressKey(to)}`;
+/** One acceptance notice per attempt and address: a later acceptance (after one that did not go through) is its own. */
+export const acceptanceEmailKey = (chefEventId: string, attemptId: string, to: string) => `chef-event-accepted/${chefEventId}/${attemptId}/${addressKey(to)}`;
 export const rejectionEmailKey = (chefEventId: string, to: string) => `chef-event-rejected/${chefEventId}/guest/${addressKey(to)}`;
 
 const usd = (value: number) => value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
@@ -162,5 +165,38 @@ export async function composeRejectionEmail(container: Container, settings: Chef
     resource_type: 'chef_event',
     resource_id: request.id,
     idempotency_key: rejectionEmailKey(request.id, to),
+  };
+}
+
+/**
+ * The notification that tells the guest their request was accepted. Built from named fields: the chef's private notes,
+ * the request's Notes and its Special Requirements are never passed to it.
+ */
+export async function composeAcceptanceEmail(container: Container, settings: ChefEmailSettings, request: Record<string, any>, attemptId: string, to: string) {
+  const [{ response_time: _, ...brand }, eventType, [menu]] = await Promise.all([
+    storeBrand(container),
+    eventTypeOf(container, request),
+    container.resolve(MENU_MODULE).listMenus({ id: request.templateProductId }, { take: 1, withDeleted: true }),
+  ]);
+  const accepted = new Date(request.acceptedAt ?? request.updated_at);
+  const props: ChefEventAcceptedEmailProps = {
+    customer: customerOf(request),
+    booking: { ...bookingOf(request, eventType), menu: menu?.name ?? 'Not available' },
+    event: { total_price: usd(Number(request.totalPrice)) },
+    requestReference: request.id.slice(-8).toUpperCase(),
+    acceptanceDate: accepted.toLocaleDateString('en-US', { dateStyle: 'medium', timeZone: resolveChefEventDisplayZone(request) }),
+    brand,
+    year: accepted.getFullYear(),
+  };
+  return {
+    to,
+    from: `"${header(brand.name)}" <${settings.from}>`,
+    channel: 'email',
+    template: 'chef-event-accepted',
+    data: { ...props, subject: header(`Your event is confirmed: ${eventType}`), ...(brand.email ? { reply_to: brand.email } : {}) },
+    trigger_type: ACCEPTANCE_EMAIL_EVENT,
+    resource_type: 'chef_event',
+    resource_id: request.id,
+    idempotency_key: acceptanceEmailKey(request.id, attemptId, to),
   };
 }

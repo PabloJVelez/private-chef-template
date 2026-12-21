@@ -1,7 +1,6 @@
 import type { z } from '@medusajs/framework/zod';
 import { eventFilters, type calendarQuery } from '../../lib/chef-workspace/query';
 import { DEFAULT_DISPLAY_MINUTES, summaryFields, type PrivateEventRead } from '../../lib/chef-workspace/private-event';
-import { createHash, randomUUID } from 'node:crypto';
 import { AcceptanceAttempt } from './models/acceptance-attempt';
 import type { Context } from '@medusajs/framework/types';
 import type { EntityManager } from '@medusajs/framework/mikro-orm/knex';
@@ -13,8 +12,8 @@ import {
   MedusaService,
 } from '@medusajs/framework/utils';
 import ChefEventModel from './models/chef-event';
-import { alreadyChanged, eventRevision, type EventFields, type PendingChange } from './changes';
-import { GUEST_ACKNOWLEDGMENT, REJECTION_EMAIL_EVENT, REJECTION_NOTICE, REQUEST_EMAIL_ATTEMPTS, REQUEST_EMAIL_EVENT, type RequestEmail } from './emails';
+import { alreadyChanged, EVENT_CHANGED, eventRevision, isChangeable, type EventFields, type PendingChange } from './changes';
+import { ACCEPTANCE_EMAIL_EVENT, ACCEPTANCE_NOTICE, GUEST_ACKNOWLEDGMENT, REJECTION_EMAIL_EVENT, REJECTION_NOTICE, REQUEST_EMAIL_ATTEMPTS, REQUEST_EMAIL_EVENT, type RequestEmail } from './emails';
 import { submissionMatches, type SubmissionCandidate, REQUEST_UPDATED_SINCE } from './submission';
 
 /**
@@ -50,6 +49,14 @@ export function replayOrConflict(existing: any, candidate: SubmissionCandidate) 
   return existing;
 }
 import type { ChefEventAdditionalCharge } from './models/chef-event';
+
+/** A repeat of the same acceptance (same chef, request key and body) gets its attempt back; anything else is refused. */
+function sameAttempt(attempt: any, input: { eventId: string; actorId: string; body: Record<string, unknown> }) {
+  const stored = typeof attempt.input === 'string' ? JSON.parse(attempt.input) : attempt.input;
+  if (attempt.event_id !== input.eventId || attempt.actor_id !== input.actorId || JSON.stringify(stored) !== JSON.stringify(input.body))
+    throw new MedusaError(MedusaError.Types.CONFLICT, 'This request key was already used for a different acceptance. Reload the event and accept again.');
+  return attempt;
+}
 
 type MutableAdditionalChargeInput = {
   id?: string;
@@ -200,289 +207,108 @@ class ChefEventModuleService extends MedusaService({
     return events.slice(0, limit);
   }
 
-  @InjectManager()
-  async claimAcceptance(
+  /**
+   * chef-core (two-chef pilot): acceptance in three steps, each one transaction. The template's versions were raw
+   * PostgreSQL (`now()`, `::jsonb`, `date_trunc`, `for update`) and could not run on a store's SQLite database.
+   *
+   * 1. `beginAcceptance` binds the attempt to the request the chef saw (its revision) and marks the request as being
+   *    accepted, which blocks every other change to it (changes.ts `isChangeable`).
+   * 2. The scheduling module claims the time, or refuses it if it overlaps (lib/event-acceptance.ts).
+   * 3. `finishAcceptance` confirms the request, or `abortAcceptance` returns it to pending when the time was refused.
+   * A run stopped between steps leaves the attempt `active`; running it again continues from where it stopped.
+   */
+  @InjectTransactionManager()
+  async beginAcceptance(
     input: {
-      id: string;
-      token: string;
-      updatedAt: Date;
+      attemptId: string;
+      eventId: string;
+      expectedRevision: string;
+      actorId: string;
+      requestKey: string;
+      body: Record<string, unknown>;
       start: string;
       end: string;
       snapshot: Record<string, unknown>;
     },
     @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    return this.claimAcceptance_(input, context);
+  ): Promise<{ attempt: any; started: boolean }> {
+    const [existing] = await this.listAcceptanceAttempts({ id: input.attemptId }, { take: 1 }, context);
+    if (existing) return { attempt: sameAttempt(existing, input), started: false };
+    const { event, revision } = await this.readRevisedEvent(input.eventId, context);
+    if (revision !== input.expectedRevision) throw new MedusaError(MedusaError.Types.CONFLICT, EVENT_CHANGED);
+    if (!isChangeable(event)) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'Only a pending request can be accepted.');
+    const attempt = await this.createAcceptanceAttempts(
+      { id: input.attemptId, event_id: input.eventId, actor_id: input.actorId, request_key: input.requestKey, input: input.body, state: 'active' } as any,
+      context,
+    );
+    await this.updateChefEvents(
+      {
+        id: input.eventId,
+        acceptanceExecution: input.attemptId,
+        acceptanceToken: input.attemptId,
+        occupiedStart: new Date(input.start),
+        occupiedEnd: new Date(input.end),
+        availabilitySnapshot: input.snapshot,
+      } as any,
+      context,
+    );
+    return { attempt, started: true };
   }
 
+  /**
+   * Confirms the request of an active attempt whose time is reserved, and queues the guest's notice with it. Run again
+   * for a confirmed request, it changes nothing.
+   */
   @InjectTransactionManager()
-  protected async claimAcceptance_(
-    input: {
-      id: string;
-      token: string;
-      updatedAt: Date;
-      start: string;
-      end: string;
-      snapshot: Record<string, unknown>;
-    },
+  async finishAcceptance(
+    input: { attemptId: string; eventId: string; acceptedBy: string; chefNotes: string | null; emailGuest: boolean },
     @MedusaContext() context: Context<EntityManager> = {},
   ) {
-    const rows = await context.transactionManager!.execute(
-      `update chef_event set "estimatedDuration" = ?, "timeZone" = ?, "acceptanceToken" = ?, "acceptanceExecution" = ?, "occupiedStart" = ?, "occupiedEnd" = ?, "availabilitySnapshot" = ?::jsonb, updated_at = now() where id = ? and status = 'pending' and "acceptanceToken" is null and "productId" is null and deleted_at is null and date_trunc('milliseconds', updated_at) = ? and "acceptanceExecution" = ? and exists(select 1 from chef_event_acceptance_attempt a where a.id = ? and a.event_id = chef_event.id and a.state = 'active') returning id`,
-      [
-        input.snapshot.duration_minutes,
-        input.snapshot.timezone,
-        input.token,
-        input.token,
-        input.start,
-        input.end,
-        JSON.stringify(input.snapshot),
-        input.id,
-        input.updatedAt,
-        input.token,
-        input.token,
-      ],
-    );
-    if (!rows.length) {
-      const [identical] = await context.transactionManager!.execute(
-        `select id from chef_event where id = ? and "acceptanceExecution" = ? and deleted_at is null
-          and ("acceptanceToken" = ? or (status in ('confirmed','completed') and "productId" is not null))
-          and "occupiedStart" = ? and "occupiedEnd" = ? and "availabilitySnapshot" = ?::jsonb`,
-        [input.id, input.token, input.token, input.start, input.end, JSON.stringify(input.snapshot)],
-      );
-      if (identical) return;
-      throw new MedusaError(
-        MedusaError.Types.NOT_ALLOWED,
-        'Event changed or acceptance is already in progress. Reload before accepting.',
-      );
-    }
-  }
-
-  @InjectManager()
-  async releaseAcceptance(id: string, token: string, @MedusaContext() context: Context<EntityManager> = {}) {
-    return this.releaseAcceptance_(id, token, context);
-  }
-
-  @InjectTransactionManager()
-  protected async releaseAcceptance_(
-    id: string,
-    token: string,
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    const rows = await context.transactionManager!.execute(
-      `update chef_event set "acceptanceToken" = null, "occupiedStart" = null, "occupiedEnd" = null, "availabilitySnapshot" = null, updated_at = now() where id = ? and "acceptanceToken" = ? and status = 'pending' and "productId" is null returning id`,
-      [id, token],
-    );
-    if (rows.length)
-      await context.transactionManager!.execute(
-        `update chef_event_acceptance_attempt set state = 'aborted', updated_at = now() where id = ? and event_id = ? and state = 'active'`,
-        [token, id],
-      );
-    const [attempt] = await context.transactionManager!.execute(
-      `select state from chef_event_acceptance_attempt where id = ? and event_id = ?`,
-      [token, id],
-    );
-    return rows.length > 0 || attempt?.state === 'aborted';
-  }
-
-  /** Called only after owned product cleanup and reservation release have completed. */
-  @InjectManager()
-  async completeAcceptanceCleanup(
-    id: string,
-    token: string,
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    return this.completeAcceptanceCleanup_(id, token, context);
-  }
-
-  @InjectTransactionManager()
-  protected async completeAcceptanceCleanup_(
-    id: string,
-    token: string,
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    await context.transactionManager!.execute(
-      `update chef_event_acceptance_attempt set cleanup_completed_at = coalesce(cleanup_completed_at, now()), updated_at = now()
-       where id = ? and event_id = ? and state = 'aborted'`,
-      [token, id],
-    );
-  }
-
-  @InjectManager()
-  async bindAcceptance(
-    input: {
-      eventId: string;
-      actorId: string;
-      requestKey?: string;
-      body: Record<string, unknown>;
-    },
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    return this.bindAcceptance_(input, context);
-  }
-
-  @InjectTransactionManager()
-  protected async bindAcceptance_(
-    input: {
-      eventId: string;
-      actorId: string;
-      requestKey?: string;
-      body: Record<string, unknown>;
-    },
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    const manager = context.transactionManager!;
-    const [event] = await manager.execute(
-      'select * from chef_event where id = ? and deleted_at is null for update',
-      [input.eventId],
-    );
-    if (!event) throw new MedusaError(MedusaError.Types.NOT_FOUND, 'Event not found.');
-    let attempt;
-    if (input.requestKey) {
-      [attempt] = await manager.execute(
-        `select * from chef_event_acceptance_attempt where event_id = ? and actor_id = ? and request_key = ?`,
-        [input.eventId, input.actorId, input.requestKey],
-      );
-    } else if (event.acceptanceExecution) {
-      [attempt] = await manager.execute('select * from chef_event_acceptance_attempt where id = ?', [
-        event.acceptanceExecution,
-      ]);
-    }
-    if (attempt) {
-      const [same] = await manager.execute(
-        'select actor_id = ? and input = ?::jsonb as matches from chef_event_acceptance_attempt where id = ?',
-        [input.actorId, JSON.stringify(input.body), attempt.id],
-      );
-      if (!same?.matches)
-        throw new MedusaError(
-          MedusaError.Types.NOT_ALLOWED,
-          'This acceptance attempt belongs to another actor or different input.',
-        );
-      return attempt;
-    }
-    if (event.status !== 'pending' || event.productId || event.acceptanceToken)
-      throw new MedusaError(
-        MedusaError.Types.NOT_ALLOWED,
-        'Only an unclaimed pending request can start an acceptance attempt.',
-      );
-    if (event.acceptanceExecution) {
-      const [prior] = await manager.execute(
-        'select state, cleanup_completed_at from chef_event_acceptance_attempt where id = ?',
-        [event.acceptanceExecution],
-      );
-      if (prior?.state !== 'aborted' || !prior.cleanup_completed_at)
-        throw new MedusaError(
-          MedusaError.Types.NOT_ALLOWED,
-          'Resume or finish cleanup of the existing acceptance attempt.',
-        );
-    }
-    const key = input.requestKey || randomUUID();
-    const id =
-      'accept_' +
-      createHash('sha256')
-        .update(JSON.stringify([input.eventId, input.actorId, key]))
-        .digest('hex');
-    await manager.execute(
-      `insert into chef_event_acceptance_attempt(id,event_id,actor_id,request_key,input) values(?,?,?,?,?::jsonb)`,
-      [id, input.eventId, input.actorId, key, JSON.stringify(input.body)],
-    );
-    await manager.execute('update chef_event set "acceptanceExecution" = ? where id = ?', [
-      id,
-      input.eventId,
-    ]);
-    return {
-      id,
-      event_id: input.eventId,
-      actor_id: input.actorId,
-      request_key: key,
-      input: input.body,
-      state: 'active',
+    const [attempt] = await this.listAcceptanceAttempts({ id: input.attemptId, event_id: input.eventId }, { take: 1 }, context);
+    const event = await this.retrieveChefEvent(input.eventId, {}, context);
+    if (attempt?.state === 'finalized' && event.status === 'confirmed' && event.acceptanceExecution === input.attemptId) return event;
+    if (attempt?.state !== 'active' || event.status !== 'pending' || event.acceptanceToken !== input.attemptId)
+      throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'This acceptance is no longer in progress. Reload the event.');
+    const set: Record<string, unknown> = {
+      id: input.eventId,
+      status: 'confirmed',
+      acceptanceToken: null,
+      acceptedAt: new Date(),
+      acceptedBy: input.acceptedBy,
+      // The calendar uses the appointment duration, not the buffered reservation.
+      // Change it only on success: losing an attempt must preserve the original request.
+      estimatedDuration: event.availabilitySnapshot?.duration_minutes ?? event.estimatedDuration,
+      chefNotes: input.chefNotes,
+      sendAcceptanceEmail: input.emailGuest,
     };
+    if (input.emailGuest) {
+      const eventBus = (this as unknown as { eventBusModuleService_?: { emit(messages: unknown, options?: Record<string, unknown>): Promise<void> } })
+        .eventBusModuleService_;
+      if (!eventBus) throw new Error('chef-event needs the event bus to record the acceptance email');
+      const to = event.email as string;
+      set.emailHistory = [...(Array.isArray(event.emailHistory) ? event.emailHistory : []), { type: ACCEPTANCE_NOTICE, recipients: [to], queuedAt: new Date().toISOString() }];
+      await eventBus.emit({ name: ACCEPTANCE_EMAIL_EVENT, data: { chefEventId: input.eventId, attemptId: input.attemptId, to } }, { attempts: REQUEST_EMAIL_ATTEMPTS });
+    }
+    await this.updateChefEvents(set as any, context);
+    await this.updateAcceptanceAttempts({ id: input.attemptId, state: 'finalized' } as any, context);
+    return this.retrieveChefEvent(input.eventId, {}, context);
   }
 
-  @InjectManager()
-  async abortUnclaimedAcceptance(
-    id: string,
-    token: string,
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    return this.abortUnclaimedAcceptance_(id, token, context);
-  }
-
+  /**
+   * Returns the request of an active attempt to pending, with no claim on any time, and ends the attempt. Only for an
+   * attempt that holds no reservation: the caller has seen its claim refused. Returns false when there was nothing to undo.
+   */
   @InjectTransactionManager()
-  protected async abortUnclaimedAcceptance_(
-    id: string,
-    token: string,
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    const [event] = await context.transactionManager!.execute(
-      `select id from chef_event where id = ? and "acceptanceExecution" = ?
-      and status = 'pending' and "acceptanceToken" is null and "productId" is null for update`,
-      [id, token],
+  async abortAcceptance(input: { attemptId: string; eventId: string }, @MedusaContext() context: Context<EntityManager> = {}) {
+    const [attempt] = await this.listAcceptanceAttempts({ id: input.attemptId, event_id: input.eventId }, { take: 1 }, context);
+    const event = await this.retrieveChefEvent(input.eventId, {}, context);
+    if (attempt?.state !== 'active' || event.status !== 'pending' || event.acceptanceToken !== input.attemptId) return false;
+    await this.updateChefEvents(
+      { id: input.eventId, acceptanceToken: null, acceptanceExecution: null, occupiedStart: null, occupiedEnd: null, availabilitySnapshot: null } as any,
+      context,
     );
-    if (!event) return false;
-    const rows = await context.transactionManager!.execute(
-      `update chef_event_acceptance_attempt set state = 'aborted', updated_at = now()
-      where id = ? and event_id = ? and state in ('active','aborted') returning id`,
-      [token, id],
-    );
-    return rows.length > 0;
-  }
-
-  @InjectManager()
-  async finalizeAcceptance(
-    input: {
-      id: string;
-      token: string;
-      productId: string;
-      chefNotes?: string;
-      acceptedBy?: string;
-      sendAcceptanceEmail?: boolean;
-    },
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    return this.finalizeAcceptance_(input, context);
-  }
-
-  @InjectTransactionManager()
-  protected async finalizeAcceptance_(
-    input: {
-      id: string;
-      token: string;
-      productId: string;
-      chefNotes?: string;
-      acceptedBy?: string;
-      sendAcceptanceEmail?: boolean;
-    },
-    @MedusaContext() context: Context<EntityManager> = {},
-  ) {
-    const manager = context.transactionManager!;
-    const rows = await manager.execute(
-      `update chef_event set status = 'confirmed', "productId" = ?, "acceptanceToken" = null,
-      "acceptedAt" = now(), "acceptedBy" = ?, "chefNotes" = ?, "sendAcceptanceEmail" = ?, updated_at = now()
-      where id = ? and status = 'pending' and "acceptanceToken" = ? and "acceptanceExecution" = ? and "productId" is null and deleted_at is null returning *`,
-      [
-        input.productId,
-        input.acceptedBy || 'chef',
-        input.chefNotes ?? null,
-        input.sendAcceptanceEmail ?? true,
-        input.id,
-        input.token,
-        input.token,
-      ],
-    );
-    const [event] = rows.length
-      ? rows
-      : await manager.execute(
-          `select * from chef_event where id = ? and "acceptanceExecution" = ? and "productId" = ? and status in ('confirmed','completed') and deleted_at is null`,
-          [input.id, input.token, input.productId],
-        );
-    if (!event) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'Acceptance claim was lost.');
-    await manager.execute(
-      `update chef_event_acceptance_attempt set state = 'finalized', updated_at = now() where id = ? and event_id = ?`,
-      [input.token, input.id],
-    );
-    return event;
+    await this.updateAcceptanceAttempts({ id: input.attemptId, state: 'aborted', cleanup_completed_at: new Date() } as any, context);
+    return true;
   }
 
   private normalizeExistingCharges(raw: unknown): ChefEventAdditionalCharge[] {

@@ -9,6 +9,13 @@ import {
 import type { EntityManager } from '@medusajs/framework/mikro-orm/knex';
 import { Reservation } from './models/reservation';
 
+/** The requested time overlaps time another reservation already protects. Nothing was written. */
+export class ReservationOverlapError extends MedusaError {
+  constructor() {
+    super(MedusaError.Types.CONFLICT, 'That time overlaps time that is already reserved.');
+  }
+}
+
 type Owner = { id: string; ownerId: string; attemptId: string };
 
 /**
@@ -50,14 +57,20 @@ class SchedulingModuleService extends MedusaService({ Reservation }) {
   protected async acquire_(input: Acquire, @MedusaContext() context: Context<EntityManager> = {}) {
     const [start, end] = interval(input.start, input.end);
     const manager = context.transactionManager!;
+    const now = new Date().toISOString();
+    // chef-core (two-chef pilot): the template relied on a PostgreSQL exclusion constraint to refuse overlaps, which
+    // SQLite does not have. The overlap check is part of the insert itself: one statement, so no other claim can land
+    // between the check and the write. Half-open intervals: a reservation may start exactly where another ends.
     await manager.execute(
-      `insert into scheduling_reservation (id, owner_id, attempt_id, starts_at, ends_at, state)
-       values (?, ?, ?, ?, ?, 'held') on conflict (id) do nothing`,
-      [input.id, input.ownerId, input.attemptId, start, end],
+      `insert into scheduling_reservation (id, owner_id, attempt_id, starts_at, ends_at, state, created_at, updated_at)
+       select ?, ?, ?, ?, ?, 'held', ?, ? where not exists (
+         select 1 from scheduling_reservation r where r.id <> ? and r.deleted_at is null
+           and r.state in ('held','confirmed') and r.starts_at < ? and r.ends_at > ?)
+       on conflict (id) do nothing`,
+      [input.id, input.ownerId, input.attemptId, start, end, now, now, input.id, end, start],
     );
-    const [row] = await manager.execute('select * from scheduling_reservation where id = ? for update', [
-      input.id,
-    ]);
+    const [row] = await manager.execute('select * from scheduling_reservation where id = ?', [input.id]);
+    if (!row) throw new ReservationOverlapError();
     if (
       row.owner_id !== input.ownerId ||
       row.attempt_id !== input.attemptId ||
@@ -90,11 +103,12 @@ class SchedulingModuleService extends MedusaService({ Reservation }) {
     state: 'confirmed' | 'released',
     @MedusaContext() context: Context<EntityManager> = {},
   ) {
+    // chef-core (two-chef pilot): the time is a parameter, as SQLite has no now()
     const rows = await context.transactionManager!.execute(
-      `update scheduling_reservation set state = ?, updated_at = case when state = ? then updated_at else now() end
+      `update scheduling_reservation set state = ?, updated_at = case when state = ? then updated_at else ? end
        where id = ? and owner_id = ? and attempt_id = ? and deleted_at is null
        and (state = ? or state = 'held' or (? = 'released' and state = 'confirmed')) returning id`,
-      [state, state, input.id, input.ownerId, input.attemptId, state, state],
+      [state, state, new Date().toISOString(), input.id, input.ownerId, input.attemptId, state, state],
     );
     if (!rows.length)
       throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'Reservation ownership or state does not match.');

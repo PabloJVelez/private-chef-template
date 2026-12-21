@@ -14,6 +14,8 @@ export const ACCEPTANCE_POLICY_MESSAGES = {
   missingExperience: 'Select an experience before accepting this legacy request.',
   changedTimezone: 'The chef timezone changed. Update the request before accepting.',
 } as const;
+/** The storefront's code for a time that is no longer offered: the guest chooses another one. */
+export const TIME_UNAVAILABLE = 'time_unavailable';
 export const POLICY_CLEANUP_COMPLETE = ' This attempt was cancelled and cleanup completed.';
 export const RESOLVED_POLICY_MESSAGES = Object.values(ACCEPTANCE_POLICY_MESSAGES).map(
   (message) => message + POLICY_CLEANUP_COMPLETE,

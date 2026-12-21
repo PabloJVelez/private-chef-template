@@ -1,0 +1,205 @@
+/**
+ * Accepting a pending request: the template's accept-chef-event workflow, without a ticket product (deferred until payments), its Google Calendar sync and its PostgreSQL-only statements.
+ *
+ * The guarantee: a pending request holds no time. Accepting one claims its whole occupied interval (buffers included)
+ * as a reservation, and the claim is refused when it overlaps any other held or confirmed reservation
+ * (modules/scheduling `acquire`, one statement). So of two requests for overlapping times, one is accepted and the
+ * other stays pending, whatever the timing, retries or restarts.
+ *
+ * One acceptance is one attempt, named by the chef, the request and a key the browser makes for that click. The same
+ * attempt can be run again any number of times (a lost answer, a restart part-way): each step finds what the last run
+ * did and continues. Stopped part-way, the request shows as being accepted until the attempt is run again
+ * (`resumeAcceptance`): either it is confirmed, or its time was taken and it returns to pending.
+ */
+import { createHash } from 'node:crypto';
+import type { ILockingModule } from '@medusajs/framework/types';
+import { MedusaError, Modules } from '@medusajs/framework/utils';
+import { ACCEPTANCE_POLICY_MESSAGES } from './acceptance-messages';
+import { requireSlot } from './availability/query';
+import { AvailabilityPolicyError } from './availability/policy-error';
+import { currentArrival } from './event-reschedule';
+import { chefEmailSettings } from './request-emails';
+import { CHEF_EVENT_MODULE } from '../modules/chef-event';
+import { EVENT_CHANGED, isChangeable } from '../modules/chef-event/changes';
+import type ChefEventModuleService from '../modules/chef-event/service';
+import { SCHEDULING_MODULE } from '../modules/scheduling';
+import { ReservationOverlapError } from '../modules/scheduling/service';
+import type SchedulingModuleService from '../modules/scheduling/service';
+
+type Container = { resolve: (key: string) => any };
+const events = (container: Container) => container.resolve(CHEF_EVENT_MODULE) as ChefEventModuleService;
+const scheduling = (container: Container) => container.resolve(SCHEDULING_MODULE) as SchedulingModuleService;
+const refuse = (message: string): never => {
+  throw new MedusaError(MedusaError.Types.NOT_ALLOWED, message);
+};
+
+export const TIME_TAKEN =
+  'That time is no longer free: another accepted event overlaps it. Nothing was accepted and the request is still pending. Reschedule it or reject it.';
+export const ACCEPTANCE_ENDED =
+  'This acceptance did not go through, and the request is still pending. Review it and accept again.';
+
+export type AcceptCommand = {
+  eventId: string;
+  actorId: string;
+  /** Made by the browser for one Accept click, and sent again with every retry of it. */
+  requestKey: string;
+  expectedRevision: string;
+  /** The total the chef saw and is confirming, in dollars. */
+  expectedTotalPrice: number;
+  /** Older clients reviewed only the duration stored on the request. */
+  expectedDurationMinutes?: number;
+  chefNotes?: string;
+  emailGuest: boolean;
+};
+
+export const attemptIdOf = (eventId: string, actorId: string, requestKey: string) =>
+  'accept_' + createHash('sha256').update(JSON.stringify([eventId, actorId, requestKey])).digest('hex').slice(0, 40);
+
+/** What the attempt binds: a retry with the same key and anything different is refused. */
+const bodyOf = (command: AcceptCommand) => ({
+  expectedRevision: command.expectedRevision,
+  expectedTotalPrice: command.expectedTotalPrice,
+  expectedDurationMinutes: command.expectedDurationMinutes,
+  chefNotes: command.chefNotes ?? null,
+  emailGuest: command.emailGuest,
+});
+
+/** Today's checks, as for a new request at this time, plus the total the chef saw. Writes nothing. */
+async function eligibleInterval(container: Container, event: any, revision: string, command: AcceptCommand) {
+  if (revision !== command.expectedRevision) throw new MedusaError(MedusaError.Types.CONFLICT, EVENT_CHANGED);
+  if (!isChangeable(event)) refuse('Only a pending request can be accepted.');
+  if (!event.experience_type_id) refuse(ACCEPTANCE_POLICY_MESSAGES.missingExperience);
+  const total = Number(event.totalPrice);
+  if (!(total > 0)) refuse('This request has no total yet. Set the total before accepting it.');
+  if (Math.round(total * 100) !== Math.round(command.expectedTotalPrice * 100))
+    throw new MedusaError(MedusaError.Types.CONFLICT, EVENT_CHANGED);
+  try {
+    return await reviewedInterval(container, event, command.expectedDurationMinutes ?? event.estimatedDuration);
+  } catch (error) {
+    if (error instanceof AvailabilityPolicyError && error.reason === 'unavailable')
+      refuse('That arrival time is no longer available. Nothing was accepted. Reschedule the request or reject it.');
+    if (error instanceof ScheduleChanged) throw new MedusaError(MedusaError.Types.CONFLICT, error.message);
+    throw error;
+  }
+}
+
+class ScheduleChanged extends Error {}
+
+async function reviewedInterval(container: Container, event: any, reviewedMinutes: number) {
+  const arrival = currentArrival(event);
+  const { slot, experience, timezone } = await requireSlot(
+    container as any, arrival.date, event.experience_type_id, arrival.instant, event.id,
+  );
+  if (timezone !== event.timeZone || slot.time !== event.requestedTime)
+    throw new ScheduleChanged(ACCEPTANCE_POLICY_MESSAGES.changedTimezone);
+  if (experience.duration_minutes !== reviewedMinutes)
+    throw new ScheduleChanged('The experience duration changed. Review the new duration before accepting.');
+  return {
+    start: slot.occupiedStart,
+    end: slot.occupiedEnd,
+    snapshot: {
+      timezone,
+      duration_minutes: experience.duration_minutes,
+      preparation_minutes: experience.preparation_minutes,
+      travel_minutes: experience.travel_minutes,
+      cleanup_minutes: experience.cleanup_minutes,
+    },
+  };
+}
+
+/** Starts an acceptance, or continues the one this click already started. */
+export async function acceptEvent(container: Container, command: AcceptCommand) {
+  const attemptId = attemptIdOf(command.eventId, command.actorId, command.requestKey);
+  const [existing] = await events(container).listAcceptanceAttempts({ id: attemptId }, { take: 1 });
+  let started = false;
+  if (!existing) {
+    const { event, revision } = await events(container).readRevisedEvent(command.eventId);
+    const claim = await eligibleInterval(container, event, revision, command);
+    const begun = await events(container).beginAcceptance({
+      attemptId,
+      eventId: command.eventId,
+      expectedRevision: command.expectedRevision,
+      actorId: command.actorId,
+      requestKey: command.requestKey,
+      body: bodyOf(command),
+      ...claim,
+    });
+    started = begun.started;
+  } else if (existing.event_id !== command.eventId || existing.actor_id !== command.actorId ||
+    JSON.stringify(typeof existing.input === 'string' ? JSON.parse(existing.input) : existing.input) !== JSON.stringify(bodyOf(command))) {
+    throw new MedusaError(MedusaError.Types.CONFLICT, 'This request key was already used for a different acceptance. Reload the event and accept again.');
+  }
+  return continueAttempt(container, command.eventId, attemptId, started);
+}
+
+/** Continues the acceptance a request is in the middle of, whoever started it (another tab, a lost answer). */
+export async function resumeAcceptance(container: Container, eventId: string) {
+  const { event } = await events(container).readRevisedEvent(eventId);
+  if (!event.acceptanceExecution) {
+    if (event.status === 'pending') refuse('This request is not being accepted. Nothing was changed.');
+    refuse('Only a pending request can be accepted.');
+  }
+  return continueAttempt(container, eventId, event.acceptanceExecution, false);
+}
+
+// Serialize a retry against aborting this same attempt inside the store. The conditional
+// insert, not this lock, enforces exclusion between bookings. No provider calls here.
+async function continueAttempt(container: Container, eventId: string, attemptId: string, started: boolean) {
+  const locking: ILockingModule = container.resolve(Modules.LOCKING);
+  return locking.execute(
+    'chef-accept:' + attemptId,
+    () => settleAttempt(container, eventId, attemptId, started),
+  );
+}
+
+async function settleAttempt(container: Container, eventId: string, attemptId: string, started: boolean) {
+  const [attempt] = await events(container).listAcceptanceAttempts({ id: attemptId, event_id: eventId }, { take: 1 });
+  if (!attempt) refuse('This acceptance no longer exists. Reload the event.');
+  if (attempt.state === 'aborted') throw new MedusaError(MedusaError.Types.CONFLICT, ACCEPTANCE_ENDED);
+  const owner = { id: attemptId, ownerId: eventId, attemptId };
+  if (attempt.state === 'active') {
+    const event = await events(container).retrieveChefEvent(eventId);
+    if (event.status === 'pending' && event.acceptanceToken === attemptId) {
+      const schedule = scheduling(container);
+      const start = new Date(event.occupiedStart!).toISOString();
+      const end = new Date(event.occupiedEnd!).toISOString();
+      const [held] = await schedule.listReservations({ id: attemptId }, { take: 1 });
+      try {
+        if (!held) {
+          // Before a first claim, even on restart: the request revision does not cover
+          // changes to the chef's hours, buffers, duration, notice rules or time zone.
+          const snapshot = event.availabilitySnapshot;
+          const minutes = Number(snapshot?.duration_minutes ?? event.estimatedDuration);
+          const current = await reviewedInterval(container, event, minutes);
+          if (current.start !== start || current.end !== end)
+            throw new ScheduleChanged('The time needed for preparation, travel or cleanup changed.');
+        }
+        // For an existing reservation, acquire validates the exact owner, attempt and interval.
+        await schedule.acquire({ ...owner, start, end });
+      } catch (error) {
+        // Only explicit policy failures before any hold or a refused insert can undo a claim.
+        // A failed lookup/write (or an unexpected owner) is not proof that time is free.
+        if (held || !(error instanceof ReservationOverlapError || error instanceof AvailabilityPolicyError || error instanceof ScheduleChanged))
+          throw error;
+        const aborted = await events(container).abortAcceptance({ attemptId, eventId });
+        const message = error instanceof ReservationOverlapError
+          ? TIME_TAKEN
+          : 'That time is no longer available as reviewed. The request is still pending. Check the schedule before accepting again.';
+        throw new MedusaError(MedusaError.Types.CONFLICT, aborted ? message : EVENT_CHANGED);
+      }
+    }
+    const input = typeof attempt.input === 'string' ? JSON.parse(attempt.input) : attempt.input;
+    await events(container).finishAcceptance({
+      attemptId,
+      eventId,
+      acceptedBy: attempt.actor_id,
+      chefNotes: input.chefNotes,
+      // What the chef chose, and only while the store's email is on: with it off, nothing is queued to send later
+      emailGuest: input.emailGuest === true && chefEmailSettings(container as any) !== null,
+    });
+  }
+  // A held reservation already protects the time: confirming it records that the event is booked
+  await scheduling(container).confirm(owner);
+  const { event, revision } = await events(container).readRevisedEvent(eventId);
+  return { event, revision, replayed: !started };
+}
