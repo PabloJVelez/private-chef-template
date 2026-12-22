@@ -8,7 +8,7 @@ type Color = "green" | "orange" | "red" | "grey" | "blue"
 /** An order is never shown as paid because it exists: only a recorded capture is. */
 const PAYMENT: Record<AdminTicketSale["payment"], [string, Color]> = {
   none: ["Payment not started", "grey"],
-  awaiting: ["Not paid", "grey"],
+  awaiting: ["No payment recorded", "grey"],
   authorized: ["Authorized, not charged", "blue"],
   captured: ["Paid", "green"],
   partially_refunded: ["Partly refunded", "orange"],
