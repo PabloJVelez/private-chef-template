@@ -17,7 +17,7 @@ import {
   type TicketCheckout,
 } from '@libs/util/server/data/ticket-checkout.server';
 import { isMedusaTransportError } from '@libs/util/server/medusa-transport.server';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from 'react-router';
 import { createCookie, data, Form, redirect, useActionData, useLoaderData, useNavigation } from 'react-router';
 
@@ -115,6 +115,9 @@ export default function TicketsPage() {
   const result = useActionData<typeof action>();
   const busy = useNavigation().state !== 'idle';
   const [seats, setSeats] = useState(1);
+  // A choice made before the scripts loaded is already in the form: the total shown has to follow it
+  const select = useRef<HTMLSelectElement>(null);
+  useEffect(() => { if (select.current) setSeats(Number(select.current.value)); }, []);
   const about = offer ?? checkout!;
   const chosen = offer?.quotes.find((q) => q.seats === seats) ?? offer?.quotes[0];
 
@@ -155,17 +158,18 @@ export default function TicketsPage() {
           {offer.quotes.map((q) => <input key={q.seats} type="hidden" name={`total-${q.seats}`} value={q.totalCents} />)}
           <label className="block">
             <span className="mb-1 block">Seats</span>
-            <select name="seats" value={chosen.seats} onChange={(e) => setSeats(Number(e.target.value))} className="w-full rounded border border-gray-300 p-2">
-              {offer.quotes.map((q) => <option key={q.seats} value={q.seats}>{q.seats}</option>)}
+            <select ref={select} name="seats" value={chosen.seats} onChange={(e) => setSeats(Number(e.target.value))} className="w-full rounded border border-gray-300 p-2">
+              {offer.quotes.map((q) => <option key={q.seats} value={q.seats}>{`${q.seats} ${q.seats === 1 ? 'seat' : 'seats'}, ${money(q.totalCents, offer.currency)}`}</option>)}
             </select>
           </label>
           <label className="block">
             <span className="mb-1 block">Email</span>
             <input name="email" type="email" required maxLength={254} autoComplete="email" className="w-full rounded border border-gray-300 p-2" />
           </label>
-          <p className="text-lg">Total: <strong>{money(chosen.totalCents, offer.currency)}</strong></p>
+          <noscript><style>{'[data-scripted]{display:none}'}</style></noscript>
+          <p className="text-lg" data-scripted>Total: <strong>{money(chosen.totalCents, offer.currency)}</strong></p>
           {chosen.totalCents !== chosen.seats * offer.unitCents && (
-            <p className="text-sm text-primary-600">The last seats include the {money(chosen.totalCents - chosen.seats * offer.unitCents, offer.currency)} that did not divide evenly.</p>
+            <p className="text-sm text-primary-600" data-scripted>The last seats include the {money(chosen.totalCents - chosen.seats * offer.unitCents, offer.currency)} that did not divide evenly.</p>
           )}
           <Button type="submit" name="intent" value="start" variant="primary" disabled={busy}>{busy ? 'Holding seats…' : 'Hold these seats'}</Button>
           <p className="text-sm text-primary-600">Your seats are held for {offer.holdMinutes} minutes. No email is sent.</p>
