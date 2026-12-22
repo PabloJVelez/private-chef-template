@@ -25,8 +25,9 @@ import type ChefEventModuleService from '../modules/chef-event/service';
 import { SCHEDULING_MODULE } from '../modules/scheduling';
 import type SchedulingModuleService from '../modules/scheduling/service';
 
+import { attemptLock } from './attempt-lock';
 import type { AcceptedBooking } from './event-ticket';
-import { requireCancellableTicket, ticketWithdrawal, withdrawTicket } from './ticket-withdrawal';
+import { requireCancellableTicket, requireSettledOrders, ticketWithdrawal, withdrawTicket } from './ticket-withdrawal';
 
 type Container = { resolve<T = any>(key: string): T };
 const events = (c: Container) => c.resolve<ChefEventModuleService>(CHEF_EVENT_MODULE);
@@ -37,9 +38,6 @@ type Reservation = { id: string; owner_id: string; attempt_id: string; state: st
 export const RELEASE_UNVERIFIED =
   'The booking is cancelled, but the reservation release could not be verified. Check the booking details before scheduling another event.';
 const UNKNOWN_RESERVATION = "This booking's reserved time cannot be found or does not belong to it. Nothing changed.";
-
-/** The lock acceptance uses for the same attempt (event-acceptance.ts): cancel and finish never interleave. */
-export const attemptLock = (attemptId: string) => 'chef-accept:' + attemptId;
 
 // Admin, recovery and the paginated rollback check must agree on what proves a release.
 function ownedState(event: Booking, row?: Reservation) {
@@ -76,9 +74,10 @@ export async function bookingReleaseStatus(container: Container, event: Booking 
   };
 }
 
+/** The first refusal of an already cancelled booking: it is being finished, not started, and its time may be free already. */
 function requireSafeRecovery(event: Booking, timeHeld: boolean) {
   const why = cancellationSafetyRefusal(event, event.productId ?? undefined);
-  if (why) throw new MedusaError(MedusaError.Types.CONFLICT, `${why} ${timeHeld ? 'Its time is still reserved.' : 'Check its ticket in Products.'}`);
+  if (why) throw new MedusaError(MedusaError.Types.CONFLICT, `This cancellation cannot be finished. ${why} ${timeHeld ? 'Its time is still reserved.' : 'Its time was already released.'}`);
 }
 
 /** The ticket first, then the time. Both retry commands enter here under the original attempt lock. */
@@ -93,7 +92,7 @@ async function withdrawAndRelease(container: Container, event: Booking & { statu
   }
 
   requireSafeRecovery(event, status === 'pending');
-  await withdrawTicket(container, event);
+  await withdrawTicket(container, event, status === 'pending');
   if (status === 'released') return false;
 
   // Stock, payments and the booking are separate records. Check the booking again after the ticket reads,
@@ -107,11 +106,18 @@ async function withdrawAndRelease(container: Container, event: Booking & { statu
   return false;
 }
 
+/** Asks Stripe about cancelled ticket orders, so before the lock. A cancellation already finished is only read again. */
+async function requireSettled(container: Container, event: Booking & { status: string }) {
+  const release = await bookingReleaseStatus(container, event);
+  if (release?.releaseStatus !== 'released') await requireSettledOrders(container, event, release?.timeReleased === undefined ? undefined : !release.timeReleased);
+}
+
 export async function cancelBooking(container: Container, input: { eventId: string; expectedRevision: string }) {
   const { event } = await events(container).readRevisedEvent(input.eventId);
   if (!event.acceptanceExecution) {
     throw new MedusaError(MedusaError.Types.NOT_ALLOWED, cancellationRefusal(event) ?? 'Only a confirmed booking can be cancelled here.');
   }
+  await requireSettled(container, event);
   const locking: ILockingModule = container.resolve(Modules.LOCKING);
   return locking.execute(attemptLock(event.acceptanceExecution), async () => {
     const { event: current, revision } = await events(container).readRevisedEvent(input.eventId);
@@ -137,6 +143,7 @@ export async function finishCancellation(container: Container, eventId: string) 
   const { event } = await events(container).readRevisedEvent(eventId);
   if (event.status !== 'cancelled' || !event.acceptanceExecution || !event.acceptedAt)
     throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'There is no cancelled booking to finish here.');
+  await requireSettled(container, event);
   const locking: ILockingModule = container.resolve(Modules.LOCKING);
   return locking.execute(attemptLock(event.acceptanceExecution), async () => {
     const found = await events(container).readRevisedEvent(eventId);

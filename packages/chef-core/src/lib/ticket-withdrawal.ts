@@ -5,20 +5,20 @@
  * deleted: the product, its price and its metadata stay as history, and the shared location is not touched. The state is
  * always read from those records, never inferred from the booking's status.
  *
- * Unsold means that no cart, order or stock reservation names it, and that no payment of the store could be for it.
- * Nothing links a payment to a booking yet (checkout, a later phase), so a payment that cannot be attributed to some
- * other cart or order stops the cancellation: unknown is not unpaid. This only reads local records. It calls no payment
- * provider and moves no money.
+ * Unsold means that no checkout, live order or stock reservation names it (ticket-sales.ts), and that no payment of the
+ * store could be for it: one that cannot be attributed to some cart or order stops the cancellation, because unknown is
+ * not unpaid. No money is ever moved here. Only cancelled ticket orders are checked with Stripe, before the lock.
  */
 import type { ILockingModule } from '@medusajs/framework/types';
 import { ContainerRegistrationKeys, MedusaError, Modules } from '@medusajs/framework/utils';
+import { checkPayments } from './payments/reconcile';
+import { readTicketSales } from './ticket-sales';
 import { readBookingTicket, ticketStarted, type AcceptedBooking, type BookingTicketRecord } from './event-ticket';
 
 type Container = { resolve: (key: string) => any };
 export type WithdrawalStatus = 'withdrawn' | 'pending' | 'unverified';
 
 const conflict = (message: string) => new MedusaError(MedusaError.Types.CONFLICT, message);
-export const TICKET_NOT_WITHDRAWN = 'The booking is cancelled, but its ticket is not withdrawn yet, so its time is still reserved.';
 const NOT_OWN_TICKET =
   "The linked ticket or product could not be verified as this booking's own unsold ticket. Cancelling it is not supported yet. Nothing changed.";
 
@@ -46,28 +46,63 @@ async function hasUnattributedPayment(container: Container) {
   }
 }
 
-/** Why this ticket is not provably unsold, or null. Its own lines are searched by variant, product and SKU. */
-async function saleStop(container: Container, ticket: BookingTicketRecord): Promise<string | null> {
-  const any = { $or: [{ variant_id: ticket.variantId }, { product_id: ticket.productId }, { variant_sku: ticket.sku }] };
-  const one = { select: ['id'], take: 1 };
-  if ((await container.resolve(Modules.ORDER).listOrderLineItems(any, { ...one, withDeleted: true })).length) return 'its ticket is in an order';
-  if ((await container.resolve(Modules.INVENTORY).listReservationItems({ inventory_item_id: ticket.itemId }, one)).length || ticket.reserved !== 0)
-    return 'stock of its ticket is reserved';
-  if ((await container.resolve(Modules.CART).listLineItems(any, one)).length) return 'its ticket is in a cart';
+/**
+ * Why this ticket may still be sold, held or paid, or null. An order that was cancelled with its money back, or its
+ * authorization voided, is history (`settled`): it does not hold the booking for ever.
+ */
+async function saleStop(container: Container, event: AcceptedBooking, ticket: BookingTicketRecord): Promise<string | null> {
+  const { sales, problem } = await readTicketSales(container, event, ticket);
+  const live = sales.filter((s) => !s.settled);
+  const count = (rows: typeof live) => rows.reduce((sum, s) => sum + s.seats, 0);
+  const tickets = (n: number) => `${n} ${n === 1 ? 'ticket is' : 'tickets are'}`;
+  const orders = live.filter((s) => s.order !== 'none');
+  if (orders.length) return `${tickets(count(orders))} in ${orders.length === 1 ? 'an order' : 'orders'}. Refund and cancel ${orders.length === 1 ? 'it' : 'them'} first`;
+  const stray = live.filter((s) => s.problem);
+  if (stray.length) return `${tickets(count(stray))} in a cart that could not be verified as a ticket checkout. It has to be looked into first`;
+  if (live.length) return `${tickets(count(live))} held in a checkout. Use Check Payments, or wait until it expires`;
+  if (ticket.reserved !== 0) return `${tickets(ticket.reserved)} reserved in stock, outside any order. Find the reservation in Inventory`;
+  const reservations = await container.resolve(Modules.INVENTORY).listReservationItems({ inventory_item_id: ticket.itemId }, { select: ['id'], take: 1 });
+  if (reservations.length) return 'stock of its ticket is reserved. Find the reservation in Inventory';
+  if (problem) return problem.replace(/\.$/, '');
   if (await hasUnattributedPayment(container)) return 'this store has a payment that cannot be matched to an order, so it may belong to this booking';
   return null;
 }
 
+const unreadable = (container: Container, error: unknown) => {
+  container.resolve(ContainerRegistrationKeys.LOGGER).warn(`[tickets] sales records unreadable: ${(error as Error)?.message}`);
+  return "this ticket's sales and payment records could not be read";
+};
+
 /** An unreadable record is not evidence of anything: say so instead of a generic error. */
-async function requireUnsold(container: Container, ticket: BookingTicketRecord, consequence: string) {
+async function requireUnsold(container: Container, event: AcceptedBooking, ticket: BookingTicketRecord, action: string, consequence: string) {
   let why: string | null;
   try {
-    why = await saleStop(container, ticket);
+    why = await saleStop(container, event, ticket);
   } catch (error) {
-    container.resolve(ContainerRegistrationKeys.LOGGER).warn(`[tickets] sales records unreadable: ${(error as Error)?.message}`);
-    why = "this ticket's sales and payment records could not be read";
+    why = unreadable(container, error);
   }
-  if (why) throw conflict(`This booking cannot be cancelled here: ${why}. ${consequence} No payment was changed.`);
+  if (why) throw conflict(`${action}: ${why}. ${consequence} No payment was changed.`);
+}
+
+/**
+ * Before the lock, because it asks Stripe: a cancelled ticket order counts as settled only if Stripe agrees that nothing
+ * is held, kept or still on its way back. Orders that are not cancelled are refused later, with their own message.
+ * `timeHeld` is only given for a cancellation that is being finished.
+ */
+export async function requireSettledOrders(container: Container, event: AcceptedBooking, timeHeld?: boolean): Promise<void> {
+  const refuse = (why: string) => conflict(timeHeld === undefined
+    ? `This booking cannot be cancelled here: ${why}. Nothing changed. No payment was changed.`
+    : `This cancellation cannot be finished: ${why}. The booking is cancelled and its time ${timeHeld ? 'is still reserved' : 'was already released'}. No payment was changed.`);
+  const ticket = event.productId ? await readBookingTicket(container, event) : null;
+  if (!ticket) return;
+  const { sales } = await readTicketSales(container, event, ticket).catch((error) => { throw refuse(unreadable(container, error)); });
+  const settled = sales.filter((s) => s.settled);
+  if (!settled.length) return;
+  const { payments } = await checkPayments(container, false, settled.map((s) => s.sessionId!)).catch(() => {
+    throw refuse('its cancelled ticket orders could not be checked with Stripe');
+  });
+  if (payments.length !== settled.length || payments.some((p) => p.problems.length || !p.funds || p.funds.net !== 0 || p.funds.authorized || p.funds.refundPending))
+    throw refuse('Stripe does not show the money of its cancelled ticket orders as returned. Use Check Payments');
 }
 
 /**
@@ -81,7 +116,7 @@ export async function requireCancellableTicket(container: Container, event: Acce
   }
   const ticket = await readBookingTicket(container, event);
   if (!ticket) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, NOT_OWN_TICKET);
-  await requireUnsold(container, ticket, 'Nothing changed.');
+  await requireUnsold(container, event, ticket, 'This booking cannot be cancelled here', 'Nothing changed.');
   // Full stock is what the acceptance made. None, before any cancellation, was somebody else's change.
   if (ticket.stocked !== ticket.quantity) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, NOT_OWN_TICKET);
   return event.productId;
@@ -99,8 +134,11 @@ export async function ticketWithdrawal(container: Container, event: AcceptedBook
  * Withdraw under the same stock lock Medusa uses for reservations. The caller holds the attempt lock.
  * Zero stock proves withdrawal, not absence of a sale: check both again before releasing a pending time.
  */
-export async function withdrawTicket(container: Container, event: AcceptedBooking): Promise<void> {
-  const unverified = () => conflict(`${TICKET_NOT_WITHDRAWN} The ticket could not be verified. Check it in Products.`);
+export async function withdrawTicket(container: Container, event: AcceptedBooking, timeHeld: boolean): Promise<void> {
+  const time = timeHeld ? 'its time is still reserved' : 'its time was already released';
+  const notWithdrawn = `The booking is cancelled, but its ticket is not withdrawn, and ${time}.`;
+  const unverified = () => conflict(`${notWithdrawn} The ticket could not be verified. Check it in Products.`);
+  const unsold = (ticket: BookingTicketRecord, consequence: string) => requireUnsold(container, event, ticket, 'This cancellation cannot be finished', consequence);
   if (!event.productId) {
     if (await ticketStarted(container, event.id)) throw unverified();
     return;
@@ -112,11 +150,13 @@ export async function withdrawTicket(container: Container, event: AcceptedBookin
     await locking.execute([found.itemId], async () => {
       const ticket = await readBookingTicket(container, event);
       if (!ticket) throw unverified();
-      await requireUnsold(container, ticket, TICKET_NOT_WITHDRAWN);
+      await unsold(ticket, notWithdrawn);
       await container.resolve(Modules.INVENTORY).updateInventoryLevels([{ inventory_item_id: ticket.itemId, location_id: ticket.locationId, stocked_quantity: 0 }]);
     });
     found = await readBookingTicket(container, event);
   }
-  if (!found || found.stocked !== 0 || found.reserved !== 0) throw conflict(TICKET_NOT_WITHDRAWN);
-  await requireUnsold(container, found, 'The booking is cancelled but its time is still reserved.');
+  if (!found) throw unverified();
+  // Before the plain check of the numbers: this one can say what holds the stock
+  await unsold(found, `The booking is cancelled and ${time}.`);
+  if (found.stocked !== 0) throw conflict(notWithdrawn);
 }

@@ -176,7 +176,7 @@ Differences in what a save does:
   service serializes settlement of the same attempt inside the store, not competing bookings across events.
   An owned hold stays protected even if the schedule changes. A confirmed event whose hold still needs the last
   transition offers Finish Acceptance without changing the booking or queuing another notice.
-- **Optional draft ticket, no sale.** The app can enable drafts with `projectConfig.chefTickets.enabled`.
+- **Optional draft ticket.** The app can enable drafts with `projectConfig.chefTickets.enabled`.
   Admin waits for the setting and submits `expectedTicketsEnabled`. A mismatch is 409 before any attempt or hold.
   Older clients can start bookings only with tickets off. Finish and same-key retries use the decision recorded
   on the attempt, not the current setting. Pre-ticket attempts never gain a ticket during recovery.
@@ -190,11 +190,38 @@ Differences in what a save does:
 - No purchase link, deposit or deadline. The guest's notice says the chef will contact them about payment.
   Accepted events are read-only apart from cancellation of eligible, unpaid bookings (below).
 
-## Payments (provider only; nothing is for sale)
+## Ticket checkout (isolated; off by default)
+
+`lib/ticket-checkout.ts` sells the seats of one confirmed booking through an unlisted page. It needs drafts on, a complete
+payment setup and `projectConfig.chefTickets.checkout`; otherwise every ticket stays unsellable. Its only mode is `fixture`:
+capture timing, fees and refunds are test terms, not business rules. It uses Medusa's carts, orders, links, locks and
+payments. There is no new table, index, migration, provider or dependency.
+
+- **Open and closed.** The chef opens one booking. The product stays a draft in no public channel. Draft readiness and
+  permission to sell are separate checks, and both are repeated when a checkout starts and when its cart completes.
+- **One binding.** Each checkout's cart carries the store, connected account, event, acceptance, reservation, product, variant,
+  request, seats, total and expiry. It is compared with the live records on every read (`lib/ticket-sales.ts`). A record that
+  does not match is reported as a problem and never repaired by guessing.
+- **Money.** Totals are in minor units from the accepted price. Whoever takes the last seats pays the cents that do not divide.
+  The guest sends the total they saw. If it no longer applies, the answer is 409.
+- **Retries.** The cart's ID comes from the event and the browser's random key, so the same request is the same checkout. The
+  page sets that key in an HttpOnly cookie first, so a browser that lost the answer finds its checkout again.
+- **Separate facts.** The order and the payment are separate fields. An order, a redirect or an authorization is never `captured`.
+- **Checking** (guest: Check payment; chef: Check Payments) asks Stripe, records what happened, finishes a stopped order and
+  releases expired unpaid holds. It never charges twice or refunds. A paid checkout whose booking was cancelled is only recorded.
+- **Refund and Cancel** (`:id/ticket-sales/refund`) is the only refund here, and only on the chef's confirmation. It refunds what
+  is left of one order under a key made from the order and that amount, then cancels it. A pending refund keeps the order open.
+  Medusa's Refund form sends no key, so the provider refuses it.
+- **Ordinary routes.** `lib/ticket-sale-guards.ts` refuses changes to a ticket's cart, payment collection, order or stock through
+  the standard store and Admin routes, and hooks repeat the checks inside the cart workflows.
+- **Before real sales:** capture timing, deposit, fee and refund rules; a refund for a paid checkout that has no order (today only in
+  Stripe itself); receipts; and a trial against Stripe's own test mode.
+
+## Payments (synthetic Stripe only)
 
 `providers/stripe-connect` is a Medusa payment provider for Stripe Connect direct charges, with `lib/payments`. The app
-registers it and sets `projectConfig.chefPayments`; without that there is no provider. No page, checkout, ticket or email
-uses it yet. It has only run against a synthetic Stripe. It calls Stripe with `fetch`: no new dependency, table or migration.
+registers it and sets `projectConfig.chefPayments`; without that there is no provider. Only the isolated ticket
+checkout uses it. It has only run against a synthetic Stripe. It calls Stripe with `fetch`: no new dependency, table or migration.
 
 - **Stripe's record decides.** Every operation first reads the payment on the store's own connected account and requires
   its store, account, session, amount, currency and fee to match the stored data. A missing field is a mismatch. The account
@@ -236,7 +263,7 @@ when the payment had succeeded; and unsigned events being accepted.
 
 Cancel Booking (`:id/cancel-booking`, `lib/event-cancellation.ts`) is for a settled, unpaid pilot booking: confirmed by
 an acceptance whose reservation is confirmed, with no deposit, paid charge or event menu, and no product other than its own
-verified, unsold ticket (anything else is refused until checkout exists). Pending requests keep their own Cancel and Reject.
+verified ticket with no live sale. Pending requests keep their own Cancel and Reject.
 
 - **What it does.** Under the acceptance's lock, the event becomes `cancelled` (keeping its time, duration, price and
   acceptance), its ticket, if it has one, is withdrawn, then its own reservation (the acceptance's id, owner and attempt) is released and read back. Nothing is
@@ -244,10 +271,9 @@ verified, unsold ticket (anything else is refused until checkout exists). Pendin
   tells the chef to contact the guest.
 - **Its ticket** (`lib/ticket-withdrawal.ts`). The ticket decides, not the current setting. Before any write it must match
   the booking in every record (tenant, event, attempt, product, variant, stock item, price), be a full-stock draft, and be
-  provably unsold: no order or cart line, no stock reservation, and no payment that cannot be attributed to some other cart
-  or order. Nothing links a payment to a booking yet, so one stray open or captured payment stops every ticketed
-  cancellation until it is settled or attributed. Checkout has to add that link. Unreadable records refuse too. No
-  payment provider is called and no money moves.
+  free of live sales: no open checkout or stock reservation, no order that is not both cancelled and paid back, and no payment
+  that cannot be attributed to a cart or order. One stray open or captured payment stops every ticketed cancellation until it
+  is settled or attributed. Unreadable records refuse too. Past ticket orders are checked with Stripe first. No money moves.
 - **Withdrawn** means that same ticket, still a draft in no channel, with zero stock. The stock is written under the lock Medusa
   takes to reserve it, after looking for sales again, and read back before the time is released. The product, price and
   metadata stay as history. `ticketStatus` is `withdrawn`, `pending` or `unverified`; `timeReleased` says the other half.

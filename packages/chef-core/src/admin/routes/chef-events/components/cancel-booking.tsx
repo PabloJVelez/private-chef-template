@@ -11,6 +11,9 @@ export const cancelBookingBlocked = (event: AdminRevisedChefEventDTO): string | 
   event.reservationPending ? "Finish Acceptance first."
   : event.depositPaid ? "Deposit Paid is marked: cancelling a paid booking is not supported yet."
   : event.eventMenuId ? "An event menu is linked: cancelling it is not supported yet."
+  : event.ticketSales?.sales.some((s) => s.order !== "none" && !s.settled) ? "Tickets are sold: refund and cancel their orders first."
+  : event.ticketSalesUnreadable ? "Its ticket sales could not be read: reload first."
+  : event.ticketSales?.sales.some((s) => s.order === "none" && !s.settled) ? "Tickets are held in a checkout: use Check Payments first."
   : event.productId && event.ticket?.state !== "ready" ? "The linked ticket or product could not be verified: cancelling it is not supported yet."
   : null
 

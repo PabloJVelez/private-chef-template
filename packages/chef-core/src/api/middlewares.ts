@@ -5,6 +5,7 @@ import {
   type MedusaResponse,
 } from '@medusajs/framework/http';
 import { guardPartialCapture, guardPaymentEvent, PAYMENT_WORKFLOWS } from '../lib/payments/guards';
+import { guardTicketCart, guardTicketCollection, guardTicketOrder, guardTicketOrderBody, guardTicketOrderCancel, guardTicketStock, TICKET_SALE_WORKFLOWS } from '../lib/ticket-sale-guards';
 import { guardCartTickets, guardTicketImport, guardTicketProducts, guardTicketSalesChannel, TICKET_CATALOG_WORKFLOWS } from '../lib/ticket-catalog';
 
 /** Workflows that write a chef event. Their only callers are the storefront's and Admin's chef-event routes. */
@@ -34,6 +35,16 @@ export default defineMiddlewares({
     ...['draft-orders', 'draft-orders/:id/edit/items', 'order-edits/:id/items', 'claims/:id/outbound/items', 'exchanges/:id/outbound/items'].map((path) => (
       { matcher: `/admin/${path}`, methods: ['POST' as const], middlewares: [guardCartTickets] }
     )),
+    // A ticket checkout and its order change only through the checkout itself, a refund or a cancellation
+    ...['/store/carts/:id', '/store/carts/:id/*'].map((matcher) => ({ matcher, methods: ['GET' as const, 'POST' as const, 'DELETE' as const], middlewares: [guardTicketCart] })),
+    ...['/store/payment-collections', '/store/payment-collections/:id/*', '/admin/payment-collections/:id', '/admin/payment-collections/:id/*'].map((matcher) => (
+      { matcher, methods: ['POST' as const, 'DELETE' as const], middlewares: [guardTicketCollection] }
+    )),
+    { matcher: '/admin/orders/:id', methods: ['POST'], middlewares: [guardTicketOrder] },
+    { matcher: '/admin/orders/:id/*', methods: ['POST', 'DELETE'], middlewares: [guardTicketOrder] },
+    { matcher: '/admin/orders/:id/cancel', methods: ['POST'], middlewares: [guardTicketOrderCancel] },
+    ...['order-edits', 'returns', 'claims', 'exchanges'].map((path) => ({ matcher: `/admin/${path}`, methods: ['POST' as const], middlewares: [guardTicketOrderBody] })),
+    ...['/admin/reservations', '/admin/reservations/:id'].map((matcher) => ({ matcher, methods: ['POST' as const, 'DELETE' as const], middlewares: [guardTicketStock] })),
     { matcher: '/hooks/payment/:provider', methods: ['POST'], middlewares: [guardPaymentEvent] },
     { matcher: '/admin/payments/:id/capture', methods: ['POST'], middlewares: [guardPartialCapture] },
     {
@@ -45,6 +56,10 @@ export default defineMiddlewares({
         (req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) => {
           if (TICKET_CATALOG_WORKFLOWS.includes(req.params.workflow_id)) {
             res.status(403).json({ type: 'not_allowed', message: 'Use the Admin catalog routes to edit products and sales channels.' });
+            return;
+          }
+          if (TICKET_SALE_WORKFLOWS.includes(req.params.workflow_id)) {
+            res.status(403).json({ type: 'not_allowed', message: 'Use the cart, order and reservation routes.' });
             return;
           }
           if (PAYMENT_WORKFLOWS.includes(req.params.workflow_id)) {

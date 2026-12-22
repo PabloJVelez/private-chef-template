@@ -164,10 +164,11 @@ async function repair(container: Container, api: StripeApi, settings: ChefPaymen
   }
 }
 
-/** What an older build could not finish. Throws when Stripe or the settings cannot be read: never "all clear". */
-export async function checkPayments(container: Container, apply = false): Promise<{ unresolved: number; payments: PaymentReport[] }> {
+/** What an older build could not finish. Throws when Stripe or the settings cannot be read: never "all clear".
+ * `only`: these sessions, without the store-wide search for payments nobody claims. */
+export async function checkPayments(container: Container, apply = false, only?: string[]): Promise<{ unresolved: number; payments: PaymentReport[] }> {
   const settings = paymentSettings(container);
-  const sessions = await storedSessions(container);
+  const sessions = (await storedSessions(container)).filter((s) => !only || only.includes(s.id));
   if (!settings) {
     if (sessions.length) throw new Error('This store has payments but no payment settings to check them with.');
     return { unresolved: 0, payments: [] };
@@ -204,6 +205,7 @@ export async function checkPayments(container: Container, apply = false): Promis
     }) : undefined;
     add(await inspect(container, settings, api, again, pi ? [pi] : []));
   }
+  if (only) return { unresolved: reports.filter((r) => r.problems.length).length, payments: reports };
   // Money at Stripe with no session left here to explain it
   const claimed = new Set(reports.map((r) => r.intent));
   for (const pi of intents) {

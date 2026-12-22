@@ -19,7 +19,7 @@ export const AcceptedTime = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDT
 
 const money = (value: number, currency: string) => value.toLocaleString("en-US", { style: "currency", currency: currency.toUpperCase() })
 
-/** The booking's digital ticket. It is not for sale: nothing here links to it. */
+/** The booking's digital ticket. Whether it can be bought, and what was, is in ticket-sales.tsx. */
 export const BookingTicket = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO }) => {
   const { ticket } = chefEvent
   if (!ticket) return null
@@ -32,8 +32,8 @@ export const BookingTicket = ({ chefEvent }: { chefEvent: AdminRevisedChefEventD
   return (
     <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle px-4 py-3">
       <Text size="small">
-        {ticket.status === "draft" ? "Draft ticket" : "Ticket"}: {ticket.quantity} at {money(ticket.unitPrice, ticket.currency)} each. Not for sale, and no link was sent to the guest.
-        {ticket.unallocatedCents > 0 && ` The agreed total does not divide evenly: ${money(ticket.unallocatedCents / 100, ticket.currency)} is not in the ticket price.`}
+        {ticket.status === "draft" ? "Draft ticket" : "Ticket"}: {ticket.quantity} at {money(ticket.unitPrice, ticket.currency)} each. {chefEvent.ticketSales?.open ? "On sale through its test checkout only." : "Not for sale."} No link was sent to the guest.
+        {ticket.unallocatedCents > 0 && ` The agreed total does not divide evenly: ${money(ticket.unallocatedCents / 100, ticket.currency)} is not in the ticket price.${chefEvent.ticketSales ? " Whoever buys the last tickets pays it." : ""}`}
       </Text>
     </div>
   )

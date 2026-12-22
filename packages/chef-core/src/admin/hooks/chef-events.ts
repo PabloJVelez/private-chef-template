@@ -90,6 +90,28 @@ export const useAdminRecoverRescheduleMutation = (id: string) =>
 export const useAdminPreviewRescheduleMutation = (eventId: string) =>
   useMutation({ mutationFn: (data: { date: string; slotStart: string }) => sdk.admin.chefEvents.previewReschedule({ eventId, ...data }) })
 
+/** Opening, stopping and checking ticket sales. Read again whatever the answer was. */
+export const useAdminTicketSalesMutation = (id: string) => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async (action: 'open' | 'stop' | 'check') =>
+      action === 'check' ? sdk.admin.chefEvents.checkTicketSales(id) : { unanswered: 0, ...(await sdk.admin.chefEvents.setTicketSales(id, action === 'open')) },
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+  })
+}
+
+export const useAdminRefundTicketOrderMutation = (id: string) => {
+  const queryClient = useQueryClient()
+  return useMutation({
+    networkMode: 'always',
+    retry: false,
+    mutationFn: (data: { orderId: string; expectedRefundCents: number }) => sdk.admin.chefEvents.refundTicketOrder(id, data),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+  })
+}
+
 /** The server answered, and refused. Anything else (no answer, a 5xx) leaves open whether the change was saved. */
 export const refusalOf = (error: unknown): { status: number; message: string } | null => {
   const { status, message } = (error ?? {}) as { status?: number; message?: string }

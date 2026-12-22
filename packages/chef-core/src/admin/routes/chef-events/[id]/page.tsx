@@ -7,6 +7,7 @@ import { EndEventModal } from "../components/end-event-modal"
 import { AcceptEventModal } from "../components/accept-event-modal"
 import { AcceptanceInProgress, AcceptedTime, BookingTicket } from "../components/acceptance-status"
 import { CancelBookingModal, CancelledBooking, cancelBookingBlocked } from "../components/cancel-booking"
+import { TicketSales } from "../components/ticket-sales"
 import { ChefEventDetails } from "../components/chef-event-details"
 import { MenuDetails } from "../components/menu-details"
 import { AttributionDetails } from "../components/attribution-details"
@@ -101,6 +102,12 @@ const ChefEventDetailPage = () => {
         {(accepting || chefEvent.reservationPending) && <AcceptanceInProgress chefEvent={chefEvent} />}
         {chefEvent.status === "confirmed" && <AcceptedTime chefEvent={chefEvent} />}
         {chefEvent.status === "confirmed" && <BookingTicket chefEvent={chefEvent} />}
+        {chefEvent.ticketSales && <TicketSales chefEvent={chefEvent} />}
+        {chefEvent.ticketSalesUnreadable && (
+          <p role="alert" className="rounded-md border border-ui-tag-orange-border bg-ui-tag-orange-bg p-4 text-sm text-ui-tag-orange-text">
+            This booking's ticket sales could not be read, so tickets may be sold or held. Reload the page before deciding anything about it.
+          </p>
+        )}
         {chefEvent.status === "cancelled" && <CancelledBooking chefEvent={chefEvent} />}
         <Body
           key={chefEvent.id}
