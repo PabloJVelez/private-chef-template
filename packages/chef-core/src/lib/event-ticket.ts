@@ -106,8 +106,7 @@ async function ticketLocation(container: Container): Promise<string> {
 async function readVariant(container: Container, variantId: string) {
   const { data } = await container.resolve(ContainerRegistrationKeys.QUERY).graph({
     entity: 'variant',
-    fields: ['id', 'inventory_items.inventory_item_id', 'inventory_items.required_quantity', 'price_set.id', 'price_set.prices.amount', 'price_set.prices.currency_code',
-      'price_set.prices.min_quantity', 'price_set.prices.max_quantity', 'price_set.prices.price_list_id', 'price_set.prices.rules_count'],
+    fields: ['id', 'inventory_items.inventory_item_id', 'inventory_items.required_quantity', 'price_set.id'],
     filters: { id: variantId },
   });
   return data[0];
@@ -172,9 +171,12 @@ async function readTicket(container: Container, spec: TicketSpec, productId: str
   if (product?.id !== productId || !matchesProduct(product, spec)) return null;
   const linked = await readVariant(container, product.variants[0].id);
   const items = linked?.inventory_items ?? [];
-  const prices = linked?.price_set?.prices ?? [];
-  if (items.length !== 1 || Number(items[0].required_quantity) !== 1 ||
-    linked?.price_set?.id !== spec.priceSet || prices.length !== 1) return null;
+  if (items.length !== 1 || Number(items[0].required_quantity) !== 1 || linked?.price_set?.id !== spec.priceSet) return null;
+
+  // Medusa populates price_set.prices with base prices only. Read the set's prices directly so a
+  // price-list override cannot hide behind a matching base price. A second row is enough to refuse.
+  const prices = await container.resolve(Modules.PRICING).listPrices({ price_set_id: [spec.priceSet] }, { take: 2 });
+  if (prices.length !== 1) return null;
   const [price] = prices;
   const currency = await storeCurrency(container);
   if (!currency || price.currency_code !== currency || Number(price.amount) !== spec.unitPrice ||
