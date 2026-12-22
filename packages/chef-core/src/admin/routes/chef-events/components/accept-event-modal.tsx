@@ -117,7 +117,7 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
                   ) : <p role="alert">Ticket settings changed. Close and reopen Accept to review them.</p>
                 ) : (
                   <p className="text-ui-fg-subtle text-sm">{tickets
-                    ? `A draft with ${chefEvent.partySize} digital tickets is created. It is not for sale and the guest gets no link. Ticketed bookings cannot be cancelled yet. Arrange payment with the guest yourself.`
+                    ? `A draft with ${chefEvent.partySize} digital tickets is created. It is not for sale and the guest gets no link. If the booking is cancelled before anything is sold, its tickets are withdrawn. Arrange payment with the guest yourself.`
                     : "No ticket or payment link is created. Arrange payment with the guest yourself."}</p>
                 )}
               </>

@@ -70,10 +70,13 @@ export interface AdminChefEventDTO {
   /** Set while an acceptance is in progress (and kept on the accepted event): the attempt that owns it */
   acceptanceExecution?: string | null
   reservationPending?: boolean
-  /** A cancelled booking whose reserved time is not released yet (Phase 4.5) */
+  /** A cancelled booking whose ticket is not withdrawn or whose reserved time is not released yet */
   releasePending?: boolean
-  /** A release concerns this reservation only, not the current availability of the time. */
+  /** Released: the time, and the ticket withdrawn if there was one. Concerns this booking only, not the current availability of the time. */
   releaseStatus?: 'pending' | 'released' | 'unverified'
+  /** The two parts of it, for the message */
+  timeReleased?: boolean
+  ticketStatus?: 'pending' | 'withdrawn' | 'unverified'
   /** The time an accepted event protects, buffers included */
   occupiedStart?: string | null
   occupiedEnd?: string | null
@@ -94,7 +97,7 @@ export interface AdminChefEventDTO {
   customEmailRecipients?: string[]
   additionalCharges?: AdminChefEventAdditionalCharge[] | null
   /** The booking's draft ticket (GET detail, when productId is set) */
-  ticket?: { state: 'ready'; status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number } | { state: 'unverified' }
+  ticket?: { state: 'ready'; status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number } | { state: 'unverified' } | { state: 'withdrawn' }
   availableTickets?: number
   tipAmount?: number | null
   tipMethod?: string | null

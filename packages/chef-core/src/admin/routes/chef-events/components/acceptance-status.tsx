@@ -23,7 +23,7 @@ const money = (value: number, currency: string) => value.toLocaleString("en-US",
 export const BookingTicket = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO }) => {
   const { ticket } = chefEvent
   if (!ticket) return null
-  if (ticket.state === "unverified")
+  if (ticket.state !== "ready")
     return (
       <div role="alert" className="rounded-md border border-ui-tag-orange-border bg-ui-tag-orange-bg px-4 py-3">
         <Text size="small">This booking's ticket could not be verified. It may have been changed or deleted in Products. The booking and its reserved time are not affected.</Text>

@@ -31,6 +31,7 @@ const unverified = (): never => {
 };
 
 type Booking = { id: string; partySize: number; totalPrice: unknown; productId?: string | null };
+export type AcceptedBooking = Booking & { acceptanceExecution?: string | null };
 
 /** The `EVENT-` prefix is how the template's payment code recognizes a ticket line. */
 const names = (eventId: string) => ({
@@ -161,12 +162,22 @@ export async function ensureTicket(container: Container, event: Booking & { even
   if (!linked?.price_set) await link.create({ [Modules.PRODUCT]: { variant_id: variant.id }, [Modules.PRICING]: { price_set_id: priceSet } });
 
   // 5. Read it all back before the booking may point at it
-  if (!(await readTicket(container, spec, product.id, item.id))) return unverified();
+  if (!isReady(await readTicket(container, spec, product.id, item.id))) return unverified();
   return product.id;
 }
 
-/** The same evidence is required to finish an acceptance and to show a ready ticket in Admin. */
-async function readTicket(container: Container, spec: TicketSpec, productId: string, expectedItemId?: string) {
+/** One guest, one ticket, none reserved. */
+const isReady = (ticket: BookingTicketRecord | null): ticket is BookingTicketRecord =>
+  ticket !== null && ticket.stocked === ticket.quantity && ticket.reserved === 0;
+
+/** The verified ticket with its stock as it is: full, or none once withdrawn (ticket-withdrawal.ts). */
+export type BookingTicketRecord = {
+  productId: string; variantId: string; sku: string; itemId: string; locationId: string; stocked: number; reserved: number;
+  status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number;
+};
+
+/** The same evidence is required to finish an acceptance, to show a ready ticket in Admin and to withdraw it. */
+async function readTicket(container: Container, spec: TicketSpec, productId: string, expectedItemId?: string): Promise<BookingTicketRecord | null> {
   const product = await findProduct(container, spec.metadata.chef_event_id);
   if (product?.id !== productId || !matchesProduct(product, spec)) return null;
   const linked = await readVariant(container, product.variants[0].id);
@@ -186,9 +197,13 @@ async function readTicket(container: Container, spec: TicketSpec, productId: str
   if (!item || item.id !== items[0].inventory_item_id || (expectedItemId && item.id !== expectedItemId) ||
     item.requires_shipping !== false || !matches(item.metadata, spec)) return null;
   const levels = await inventory.listInventoryLevels({ inventory_item_id: item.id }, { take: 2 });
-  if (levels.length !== 1 || Number(levels[0].stocked_quantity) !== spec.metadata.party_size ||
-    Number(levels[0].reserved_quantity) !== 0) return null;
+  if (levels.length !== 1) return null;
+  const stocked = Number(levels[0].stocked_quantity);
+  // Any other number was somebody's change
+  if (stocked !== spec.metadata.party_size && stocked !== 0) return null;
   return {
+    productId: product.id, variantId: product.variants[0].id, sku: spec.sku, itemId: item.id, locationId: levels[0].location_id,
+    stocked, reserved: Number(levels[0].reserved_quantity),
     status: product.status as string,
     quantity: spec.metadata.party_size,
     unitPrice: spec.unitPrice,
@@ -197,14 +212,22 @@ async function readTicket(container: Container, spec: TicketSpec, productId: str
   };
 }
 
-export type TicketSummary = { state: 'ready'; status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number } | { state: 'unverified' };
+export type TicketSummary = { state: 'ready'; status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number } | { state: 'unverified' } | { state: 'withdrawn' };
+
+/** A booking's own ticket, by its acceptance. Null: missing, altered or somebody else's. */
+export async function readBookingTicket(container: Container, event: AcceptedBooking): Promise<BookingTicketRecord | null> {
+  const spec = event.acceptanceExecution && ticketSpec(container, event, event.acceptanceExecution);
+  return spec && event.productId ? readTicket(container, spec, event.productId) : null;
+}
 
 /** For Admin: the ticket of an accepted booking, or that it is not what the acceptance made. */
-export async function ticketSummary(container: Container, event: Booking & { acceptanceExecution?: string | null }): Promise<TicketSummary | undefined> {
+export async function ticketSummary(container: Container, event: AcceptedBooking & { status: string }): Promise<TicketSummary | undefined> {
   if (!event.productId) return undefined;
-  const spec = event.acceptanceExecution && ticketSpec(container, event, event.acceptanceExecution);
-  const ticket = spec && await readTicket(container, spec, event.productId);
-  return ticket ? { state: 'ready', ...ticket } : { state: 'unverified' };
+  const ticket = await readBookingTicket(container, event);
+  if (event.status === 'cancelled' && ticket?.stocked === 0 && ticket.reserved === 0) return { state: 'withdrawn' };
+  if (!isReady(ticket)) return { state: 'unverified' };
+  const { status, quantity, unitPrice, currency, unallocatedCents } = ticket;
+  return { state: 'ready', status, quantity, unitPrice, currency, unallocatedCents };
 }
 
 /**
@@ -218,6 +241,6 @@ export async function publishTicket(container: Container, event: Booking & { sta
   const spec = ticketSpec(container, event, attemptId);
   if (!spec || product?.id !== event.productId || !matches(product.metadata, spec)) return unverified();
   if (product.status === 'published') return;
-  if (!(await readTicket(container, spec, product.id))) return unverified();
+  if (!isReady(await readTicket(container, spec, product.id))) return unverified();
   await container.resolve(Modules.PRODUCT).updateProducts(product.id, { status: 'published' });
 }
