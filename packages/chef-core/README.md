@@ -208,6 +208,12 @@ uses it yet. It has only run against a synthetic Stripe. It calls Stripe with `f
   own module's public session and payment reads, including before dispatching a signed event. An external
   session reference alone cannot authorize a capture. A refund must have a stable `idempotency_key`. Another refund is refused while Stripe has
   one that is not recorded here.
+- **Price changes.** Before updating Stripe, save the exact old and requested price and fee per session in the
+  existing payment collection metadata. The same Stripe update sets a fresh reference. After a lost response
+  and read, an exact retry, signed event or operator reconciliation can restore the session using the pair.
+  Recovery checks the original store, account, collection, session, intent, currency and fee basis. It does not
+  post to Stripe. If already paid, the usual payment workflow records the payment. A missing receipt, mismatched
+  terms or ambiguous ownership still requires investigation. Never start a replacement charge to fix a mismatch.
 - **Separate facts.** Medusa marks a refund `succeeded` once the provider accepts it. Stripe's own status is in the payment's
   `data.refunds`, and `checkPayments` reports authorized, captured, refunded, pending, failed and net amounts from Stripe.
 - **Events** come in only at Medusa's `/hooks/payment/stripe-connect_stripe-connect`. `guardPaymentEvent` checks the signature

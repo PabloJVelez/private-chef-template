@@ -11,6 +11,7 @@ import { MathBN, Modules, PaymentActions } from '@medusajs/framework/utils';
 import { PROVIDER_ID, paymentSettings, type ChefPaymentSettings, type Container } from './config';
 import { fromMinor, toMinor } from './money';
 import { assertOwned, assertSession, EXTERNAL_REFUND, isLiveRefund, refundRecord, type PaymentData } from './record';
+import { recoverPrice } from './price-change';
 import { Refused, StripeApi, type Intent, type StripeRefund } from './stripe-api';
 
 /** Longer than the provider's own calls can take: after this, a session without a Stripe record is not still starting. */
@@ -127,8 +128,16 @@ async function inspect(container: Container, settings: ChefPaymentSettings, api:
 }
 
 async function repair(container: Container, api: StripeApi, settings: ChefPaymentSettings, session: any, report: PaymentReport & { pi?: Intent }) {
-  const { pi, problems } = report;
-  if (!pi || problems.includes('mismatch') || problems.includes('recorded_twice')) return;
+  const { pi } = report;
+  if (!pi) return;
+  let { problems } = report;
+  if (problems.includes('mismatch') && !session.payment) {
+    // Validate the repaired session again before the usual payment workflow can run.
+    if (!(await recoverPrice(payments(container), session, pi))) return;
+    session = await payments(container).retrievePaymentSession(session.id, { relations: ['payment', 'payment.captures'] });
+    problems = (await inspect(container, settings, api, session, [pi])).problems;
+  }
+  if (problems.includes('mismatch') || problems.includes('recorded_twice')) return;
   if (problems.includes('not_recorded')) {
     if (UNPAID.includes(pi.status)) await api.cancel(pi.id);
     return;

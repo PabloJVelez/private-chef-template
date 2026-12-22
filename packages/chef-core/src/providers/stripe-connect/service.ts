@@ -16,6 +16,7 @@ import type {
 import { PROVIDER_ID, PROVIDER_IDENTIFIER, type ChefPaymentSettings } from '../../lib/payments/config';
 import { assertOwned, assertSession, EXTERNAL_REFUND, isLiveRefund, refundRecord, snapshot, type PaymentData, type RefundRecord } from '../../lib/payments/record';
 import { feeAfterUpdate, feeFor, fromMinor, toMinor, type SaleLines } from '../../lib/payments/money';
+import { matchesPriceChange, priceDiffers, recoverPrice, rememberPrice, type PriceService } from '../../lib/payments/price-change';
 import { parseEvent, rawBytes, validSignature } from '../../lib/payments/signature';
 import { Refused, StripeApi, UnknownOutcome, type Intent, type StripeRefund } from '../../lib/payments/stripe-api';
 
@@ -46,7 +47,7 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
   private readonly settings: ChefPaymentSettings;
   private readonly stripe: StripeApi;
   // Resolve lazily from this provider's own payment module, never from another tenant or a global container.
-  private readonly payments: () => Pick<IPaymentModuleService, 'listPaymentSessions' | 'listPayments'>;
+  private readonly payments: () => PriceService;
   /** One write at a time per operation or payment in this store: its Worker object is the only writer. */
   private readonly running = new Set<string>();
   /**
@@ -166,26 +167,58 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
   }
 
   async updatePayment(input: UpdatePaymentInput): Promise<UpdatePaymentOutput> {
-    const { pi, data } = await this.read(input.data);
+    const data = input.data as PaymentData;
+    if (!data?.id || !data.session_id) throw conflict('This payment does not match its session.');
     const currency = String(input.currency_code).toLowerCase();
-    if (currency !== pi.currency) throw new MedusaError(Types.NOT_ALLOWED, 'The currency of a payment cannot be changed.');
-    if (!UNPAID.includes(pi.status)) throw new MedusaError(Types.NOT_ALLOWED, `A payment that is ${pi.status} cannot be changed.`);
     const amount = toMinor(input.amount, currency);
-    const before = { amount: pi.amount, fee: pi.application_fee_amount ?? 0 };
-    const lines = (input.context as { chef_lines?: SaleLines } | undefined)?.chef_lines;
-    const { fee, basis } = feeAfterUpdate(pi.metadata.fee_basis, before, amount, currency, lines);
-    const done = (now: Intent) => now.amount === amount && (now.application_fee_amount ?? 0) === fee && now.metadata.fee_basis === basis;
-    if (done(pi)) return { data: snapshot(this.settings, pi, data) as any };
-    return this.alone(pi.id, async () => {
+    const context = input.context as { chef_lines?: SaleLines; chef_recover_price?: string } | undefined;
+    return this.alone(data.id, async () => {
+      const pi = await this.stripe.retrieve(data.id).catch((err) => { throw failure(err, 'has this payment'); });
+      const session = await this.session(data.session_id);
+      if (!session) throw conflict('This payment does not match its session.');
+      // Only the three mutable price fields may differ. Verify the full previous snapshot
+      // against Medusa, including the collection, store, account, intent and currency.
+      const before = session.data as PaymentData;
+      const previous = { ...pi, amount: before.amount, application_fee_amount: before.application_fee_amount,
+        metadata: { ...pi.metadata, fee_basis: before.fee_basis } };
+      assertSession(this.settings, previous, session);
+      assertOwned(this.settings, previous, data);
+      if (currency !== pi.currency) throw new MedusaError(Types.NOT_ALLOWED, 'The currency of a payment cannot be changed.');
+      const changed = priceDiffers(before, pi);
+      const terms = () => feeAfterUpdate(before.fee_basis, { amount: before.amount, fee: before.application_fee_amount }, amount, currency, context?.chef_lines);
+      if (changed || context?.chef_recover_price) {
+        if (!changed || amount !== pi.amount || !(await matchesPriceChange(this.payments(), session, pi))) {
+          throw conflict('This payment does not match a recorded price change.');
+        }
+        if (context?.chef_recover_price) {
+          if (context.chef_recover_price !== pi.metadata.chef_price_change) throw conflict('The price change has been replaced.');
+        } else {
+          const { fee, basis } = terms();
+          if (fee !== (pi.application_fee_amount ?? 0) || basis !== pi.metadata.fee_basis) throw conflict('The fee does not match this price change.');
+        }
+        const claims = (await this.stripe.intents()).filter((i) => i.metadata.session_id === session.id);
+        const rows = await this.payments().listPayments({ payment_session_id: session.id }, { take: 1 });
+        if (rows.length || claims.length !== 1 || claims[0].id !== pi.id) throw conflict('This payment cannot be safely recovered.');
+        return { data: snapshot(this.settings, pi, before) as any };
+      }
+
+      if (!UNPAID.includes(pi.status)) throw new MedusaError(Types.NOT_ALLOWED, `A payment that is ${pi.status} cannot be changed.`);
+      const { fee, basis } = terms();
+      const done = (now: Intent) => now.amount === amount && (now.application_fee_amount ?? 0) === fee && now.metadata.fee_basis === basis;
+      if (done(pi)) return { data: snapshot(this.settings, pi, before) as any };
+      const ref = await rememberPrice(this.payments(), session, { amount, fee, basis });
       let now: Intent;
       try {
-        now = await this.stripe.update(pi.id, { amount, ...(fee || before.fee ? { application_fee_amount: fee } : {}), metadata: { fee_basis: basis } });
+        now = await this.stripe.update(pi.id, { amount, ...(fee || before.application_fee_amount ? { application_fee_amount: fee } : {}),
+          metadata: { fee_basis: basis, chef_price_change: ref } });
       } catch (err) {
         if (!(err instanceof UnknownOutcome)) throw failure(err, 'changed');
         now = await this.stripe.retrieve(pi.id).catch((again) => { throw failure(again, 'changed the payment'); });
       }
-      if (!done(now)) throw failure(new UnknownOutcome(), 'changed the payment');
-      return { data: snapshot(this.settings, now, data) as any };
+      if (!done(now) || now.metadata.chef_price_change !== ref) throw failure(new UnknownOutcome(), 'changed the payment');
+      assertOwned(this.settings, now, { ...before, amount, application_fee_amount: fee, fee_basis: basis });
+      if (now.metadata.chef_collection !== session.payment_collection_id) throw conflict('The payment collection changed.');
+      return { data: snapshot(this.settings, now, before) as any };
     });
   }
 
@@ -337,9 +370,16 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
     // Medusa's process-payment workflow selects by session alone. Validate both local records
     // before handing it an action: otherwise a stale reference can capture a different payment.
     const session = await this.session(session_id);
-    if (!session || pi.id !== event.data.object.id) throw conflict('The payment event has no matching session.');
-    assertSession(this.settings, pi, session);
+    if (pi.id !== event.data.object.id) throw conflict('The payment event has no matching intent.');
     const rows = await this.payments().listPayments({ payment_session_id: session_id }, { take: 2 });
+    if (!session) {
+      // Medusa deletes an unpaid session after we cancel it. A later cancellation notice is final.
+      if (event.type === 'payment_intent.canceled' && pi.status === 'canceled' && pi.amount_received === 0 &&
+          pi.amount_capturable === 0 && !rows.length) return ignore;
+      throw conflict('The payment event has no matching session.');
+    }
+    const recovered = !rows.length && await recoverPrice(this.payments(), session, pi);
+    assertSession(this.settings, pi, recovered || session);
     if (rows.length > 1) throw conflict('The payment is recorded more than once.');
     if (rows[0]) assertOwned(this.settings, pi, rows[0].data as PaymentData);
     const action = {
