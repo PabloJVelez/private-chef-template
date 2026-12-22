@@ -16,7 +16,6 @@
  * cart, so a retry finds what the first try made. An order that Medusa kept without its links (killed in between) is
  * found by the cart named in its binding, and finished instead of being made again.
  */
-import { createHash } from 'node:crypto';
 import type { ILockingModule } from '@medusajs/framework/types';
 import { ContainerRegistrationKeys, MedusaError, Modules } from '@medusajs/framework/utils';
 import { cancelOrderWorkflow, completeCartWorkflowId, refundPaymentWorkflow } from '@medusajs/medusa/core-flows';
@@ -31,7 +30,7 @@ import { fromMinor, toMinor } from './payments/money';
 import { checkPayments } from './payments/reconcile';
 import { assertSession } from './payments/record';
 import { StripeApi } from './payments/stripe-api';
-import { cents, orderIdOf, quoteSeats, readCart, readTicketSales, SALE_KEY, saleOf, sessionIn, type SaleBinding, type TicketSale, type TicketSales } from './ticket-sales';
+import { cents, orderIdOf, quoteSeats, readCart, readTicketSales, requestId, SALE_KEY, saleOf, sessionIn, type SaleBinding, type TicketSale, type TicketSales } from './ticket-sales';
 
 type Container = { resolve<T = any>(key: string): T };
 type Booking = AcceptedBooking & { status: string; requestedDate: Date | string; timeZone?: string | null; eventType: string; [key: string]: any };
@@ -68,7 +67,7 @@ async function saleBlock(container: Container, { event, ticket, sales }: Context
   if (event.depositPaid) return 'Deposit Paid is marked on this booking, so selling its full price could charge it twice.';
   if (Number(event.tipAmount ?? 0) || (Array.isArray(event.additionalCharges) && event.additionalCharges.some((c: any) => c?.status !== 'void')))
     return 'This booking has additional charges or a tip. The ticket checkout does not support them.';
-  if (new Date(event.requestedDate).getTime() <= Date.now()) return 'This event has already started.';
+  if (!(new Date(event.requestedDate).getTime() > Date.now())) return 'This event has already started.';
   const id = event.acceptanceExecution!;
   const [time] = await container.resolve<SchedulingModuleService>(SCHEDULING_MODULE).listReservations({ id }, { take: 1 });
   if (time?.owner_id !== event.id || time.attempt_id !== id || time.state !== 'confirmed') return "This booking's reserved time could not be verified.";
@@ -164,12 +163,12 @@ export type CheckoutView = {
 
 function stateOf(sale: TicketSale | undefined, unanswered: boolean): CheckoutState {
   if (!sale) return 'released';
-  if (sale.problem) return 'unresolved';
+  if (sale.problem || unanswered) return 'unresolved';
   if (sale.payment === 'refunded') return 'refunded';
   if (sale.order === 'none') {
     // Authorized or captured without its order: the money is known, the tickets are not made yet
     if (sale.payment === 'none') return 'payment_unavailable';
-    return sale.payment === 'awaiting' ? (unanswered ? 'unresolved' : 'awaiting_payment') : 'unresolved';
+    return sale.payment === 'awaiting' ? 'awaiting_payment' : 'unresolved';
   }
   if (sale.payment === 'voided') return 'cancelled';
   if (sale.payment === 'captured') return 'paid';
@@ -222,8 +221,6 @@ async function ensurePayment(container: Container, cartId: string): Promise<void
   // A try that died before Stripe's answer was saved left an empty session: Medusa would try to complete with it
   for (const other of collection.payment_sessions ?? []) if (other.id !== session.id && !other.data?.id) await payments.deletePaymentSession(other.id);
 }
-
-const requestId = (eventId: string, requestKey: string) => `cart_ticket_${createHash('sha256').update(`${eventId}\n${requestKey}`).digest('hex').slice(0, 32)}`;
 
 export type StartCheckout = { eventId: string; seats: number; expectedTotalCents: number; email: string; requestKey: string };
 /** Holds the seats at the total the guest was shown, then starts the payment. The same request key is the same checkout. */
@@ -322,13 +319,14 @@ export async function checkCheckout(container: Container, cartId: string, abando
       return { now, sale: now?.sales.sales.find((s) => s.cartId === cartId) };
     };
     let { now, sale } = await find();
-    if (!now || !sale || !settings || settings.account !== binding.account) return view(container, cartId, true);
+    if (!now || !sale || (sale.problem && !sale.interrupted) || !settings || settings.account !== binding.account) return view(container, cartId, true);
 
     if (!sale.orderId) {
       if (sale.settled) return view(container, cartId);
       const ended = now.event.status !== 'confirmed';
       if (sale.payment === 'none') {
         if (abandon || ended || isExpired(sale)) await release(container, cartId);
+        else if (await saleBlock(container, now)) return view(container, cartId, true);
         else await ensurePayment(container, cartId).catch((error) => warn('the payment was not started', error));
         return view(container, cartId);
       }
@@ -352,9 +350,16 @@ export async function checkCheckout(container: Container, cartId: string, abando
       const { errors } = await container.resolve(Modules.WORKFLOW_ENGINE).run(completeCartWorkflowId, { input: { id: cartId }, throwOnError: false });
       if (errors?.length) warn('it was not completed', errors[0].error);
       ({ now, sale } = await find());
-      // Paid for a booking that has ended: no order, and never an automatic refund. Record what Stripe has, so that a
-      // refund made there is seen and lets the seats go
-      if (ended && !sale?.orderId && sale?.sessionId) await checkPayments(container, true, [sale.sessionId]).catch((error) => warn('its payment was not recorded', error));
+      // Payment arrived after the booking became ineligible. Reconcile the money, not the seats.
+      // The same completion hook guards the payment workflow. A provider refund can later release the hold.
+      if (!sale?.orderId) {
+        if (now && sale?.sessionId && !sale.problem && await saleBlock(container, now)) {
+          await checkPayments(container, true, [sale.sessionId]).catch((error) => warn('its payment was not recorded', error));
+          ({ sale } = await find());
+        }
+        // We saw funds at the provider. Even a second, failed read cannot turn that into "awaiting payment".
+        return view(container, cartId, !sale?.settled);
+      }
     }
     if (now && sale?.orderId) {
       try {
@@ -362,9 +367,13 @@ export async function checkCheckout(container: Container, cartId: string, abando
         if (linked && linked !== sale.orderId) throw conflict('This checkout has two orders.');
         if (sale.interrupted) await finishOrder(container, cartId, sale.orderId, now.ticket.itemId, now.ticket.locationId);
         const { sale: complete } = await find();
-        if (complete?.sessionId && !complete.problem) await checkPayments(container, true, [complete.sessionId]);
+        if (!complete?.sessionId || complete.problem || complete.orderId !== sale.orderId) return view(container, cartId, true);
+        const { payments: [report] } = await checkPayments(container, true, [complete.sessionId]);
+        if (!report?.funds || !report.payment || report.problems.some((p) => !['awaiting_capture', 'refund_pending'].includes(p)))
+          return view(container, cartId, true);
       } catch (error) {
         warn('its payment was not recorded', error);
+        return view(container, cartId, true);
       }
     }
     return view(container, cartId);
@@ -378,7 +387,7 @@ export async function checkTicketSales(container: Container, eventId: string): P
   let unanswered = 0;
   for (const sale of now.sales.sales) {
     if (!sale.cartId) unanswered++;
-    else if ((await checkCheckout(container, sale.cartId)).state === 'unresolved') unanswered++;
+    else if (['unresolved', 'payment_unavailable', 'processing'].includes((await checkCheckout(container, sale.cartId)).state)) unanswered++;
   }
   return { unanswered };
 }
@@ -392,17 +401,27 @@ export async function checkTicketSales(container: Container, eventId: string): P
 export async function refundTicketOrder(container: Container, eventId: string, input: { orderId: string; expectedRefundCents: number }, actor?: string): Promise<{ refund: 'none' | 'done' | 'pending' }> {
   const read = async () => (await readContext(container, eventId))?.sales.sales.find((s) => s.orderId === input.orderId);
   const first = await read();
-  if (!first?.cartId || !first.sessionId || first.problem) throw conflict('This ticket order could not be verified. Use Check Payments first.');
+  const unverified = () => conflict('This ticket order could not be verified. Use Check Payments first.');
+  if (!first?.cartId || !first.sessionId || !first.paymentId || !first.collectionId || first.problem) throw unverified();
   const { sessionId } = first;
   return locked(container, checkoutLock(first.cartId), async () => {
+    // Reconciliation can write too. The sale used to select the lock must still be the same,
+    // both before checking Stripe and immediately before refunding or cancelling.
+    const verified = async () => {
+      const sale = await read();
+      if (!sale || sale.problem || sale.cartId !== first.cartId || sale.sessionId !== sessionId ||
+          sale.paymentId !== first.paymentId || sale.collectionId !== first.collectionId) throw unverified();
+      return sale;
+    };
     const inspect = async () => {
+      await verified();
       const { payments: [report] } = await checkPayments(container, true, [sessionId]).catch(() => { throw conflict('The payment could not be checked with Stripe. Nothing was refunded.'); });
-      if (!report?.funds || report.problems.some((p) => !['awaiting_capture', 'refund_pending'].includes(p))) throw conflict('The payment of this ticket order is not settled. Use Check Payments first.');
+      if (!report?.funds || report.payment !== first.paymentId || report.problems.some((p) => !['awaiting_capture', 'refund_pending'].includes(p))) throw conflict('The payment of this ticket order is not settled. Use Check Payments first.');
       return report;
     };
     let report = await inspect();
-    const sale = await read();
-    if (sale?.settled) return { refund: 'none' as const };
+    const sale = await verified();
+    if (sale.settled) return { refund: 'none' as const };
     let { net, refundPending } = report.funds!;
     const left = net - refundPending;
     let refunded = false;
@@ -417,6 +436,7 @@ export async function refundTicketOrder(container: Container, eventId: string, i
     }
     if (refundPending) return { refund: 'pending' as const };
     if (net !== 0) throw conflict('Stripe did not refund this order. Nothing was cancelled.');
+    await verified();
     await cancelOrderWorkflow(container as any).run({ input: { order_id: input.orderId, canceled_by: actor } });
     return { refund: refunded ? ('done' as const) : ('none' as const) };
   });
@@ -433,12 +453,7 @@ export async function requireCompletable(container: Container, cartId: string): 
   const cart = await readCart(container, cartId);
   const binding = saleOf(cart?.metadata);
   const settings = paymentSettings(container);
-  const now = binding && (await readContext(container, binding.event));
-  const sale = now?.sales.sales.find((s) => s.cartId === cartId);
-  if (!binding || !settings || !now || !sale) throw refuse('Booking tickets can only be bought through their own checkout.');
-  if (sale.problem || sale.orderId) throw conflict(`This ticket checkout cannot be completed: ${sale.problem ?? 'its order was interrupted'}.`);
-  if (now.event.status !== 'confirmed' || now.ticket.stocked !== now.ticket.quantity || now.sales.left < 0 || now.sales.leftCents < 0)
-    throw conflict('This ticket checkout cannot be completed: its booking no longer has these seats.');
+  if (!binding || !settings) throw refuse('Booking tickets can only be bought through their own checkout.');
   const collection = cart.payment_collection;
   const session = sessionIn(collection);
   if (collection?.payment_sessions?.length !== 1 || cents(collection.amount) !== binding.cents || session?.provider_id !== PROVIDER_ID || saleOf(collection.metadata)?.cart !== cartId)
@@ -446,6 +461,13 @@ export async function requireCompletable(container: Container, cartId: string): 
   const intent = await new StripeApi(settings).retrieve(session.data.id);
   assertSession(settings, intent, await container.resolve(Modules.PAYMENT).retrievePaymentSession(session.id));
   if (!PAID.includes(intent.status)) throw refuse('This ticket checkout is not paid.');
+
+  // Re-read after the provider call, including on signed notifications. Stop Sales closes only NEW holds.
+  const now = await readContext(container, binding.event);
+  const sale = now?.sales.sales.find((s) => s.cartId === cartId);
+  if (!now || !sale || sale.orderId || sale.settled || sale.sessionId !== session.id || sale.collectionId !== collection.id ||
+      sale.payment === 'partially_refunded' || sale.payment === 'refund_pending' || await saleBlock(container, now))
+    throw conflict('This ticket checkout cannot be completed: its booking or payment could not be verified.');
 }
 
 /** Before Medusa cancels a ticket order: it would refund what is left on its own. The refund has to be somebody's decision. */
@@ -453,9 +475,9 @@ export async function requireCancellableOrder(container: Container, orderId: str
   const binding = saleOf(metadata);
   const now = binding && (await readContext(container, binding.event));
   const sale = now?.sales.sales.find((s) => s.orderId === orderId);
-  if (!sale?.sessionId || sale.problem) throw conflict('This ticket order could not be verified. Use Check Payments on its booking first.');
+  if (!sale?.sessionId || !sale.paymentId || sale.problem) throw conflict('This ticket order could not be verified. Use Check Payments on its booking first.');
   const { payments: [report] } = await checkPayments(container, false, [sale.sessionId]).catch(() => { throw conflict('The payment could not be checked with Stripe. Nothing was changed.'); });
   const open = report?.problems.filter((p) => p !== 'awaiting_capture') ?? ['missing'];
-  if (open.length) throw conflict('The payment of this ticket order is not settled. Use Check Payments on its booking first.');
+  if (open.length || !report?.funds || report.payment !== sale.paymentId) throw conflict('The payment of this ticket order is not settled. Use Check Payments on its booking first.');
   if (report.funds!.net !== 0 || report.funds!.refundPending) throw conflict('This ticket order is paid. Refund it in full first: cancelling it does not refund the guest.');
 }

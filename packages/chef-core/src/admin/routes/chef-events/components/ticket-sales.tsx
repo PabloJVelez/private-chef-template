@@ -38,7 +38,7 @@ export const TicketSales = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO
     try {
       const { unanswered } = await change.mutateAsync(action)
       if (action !== "check") toast.success(action === "open" ? "Ticket Checkout Opened" : "Ticket Checkout Stopped")
-      else if (unanswered) setProblem(`${unanswered} ${unanswered === 1 ? "sale is" : "sales are"} still unclear. Nothing was charged or refunded. Try again later.`)
+      else if (unanswered) setProblem(`${unanswered} ${unanswered === 1 ? "sale is" : "sales are"} still unclear. Amounts shown are the last recorded, not a fresh confirmation. Try again later.`)
       else toast.success("Payments Checked", { description: "Nothing was charged or refunded." })
     } catch (error) {
       setProblem(refusalOf(error)?.message ?? "The answer was lost. Review the state shown here, then try again if it is needed.")
@@ -93,6 +93,7 @@ export const TicketSales = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO
         </div>
       )}
       {!conflict && (sales.problem ?? (chefEvent.status === "confirmed" ? sales.blocked : null)) && <Text size="small" role="alert" className="text-ui-fg-error">{sales.problem ?? sales.blocked}</Text>}
+      {sales.sales.length > 0 && <Text size="small">Payment statuses are the last recorded. Use Check Payments to refresh them.</Text>}
       {sales.sales.length > 0 && (
         <ul className="divide-y">
           {sales.sales.map((sale) => (

@@ -28,6 +28,20 @@ const cookieFor = (eventId: string, request: Request) =>
   });
 const EVENT_ID = /^[A-Za-z0-9_-]{1,100}$/;
 const KEY = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+// Old cookies hold just a key. A check can also leave a caution for the redirect and reloads:
+// a local GET cannot prove what happened at the provider. Never take a success state from the browser.
+type Attempt = { key: string; caution?: 'processing' | 'unresolved'; ordered?: boolean };
+async function readAttempt(cookie: ReturnType<typeof cookieFor>, request: Request): Promise<Attempt | null> {
+  const value = await cookie.parse(request.headers.get('cookie'));
+  const key = typeof value === 'string' ? value : value?.key;
+  if (typeof key !== 'string' || !KEY.test(key)) return null;
+  return value.caution === 'processing' || value.caution === 'unresolved'
+    ? { key, caution: value.caution, ordered: value.ordered === true } : { key };
+}
+function attemptFor(key: string, checkout: TicketCheckout): Attempt {
+  return checkout.state === 'processing' || checkout.state === 'unresolved'
+    ? { key, caution: checkout.state, ordered: checkout.ordered } : { key };
+}
 const notFound = () => new Response('Not found', { status: 404 });
 const PRIVATE = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' };
 
@@ -44,14 +58,21 @@ export const loader = async ({ request, context, params }: LoaderFunctionArgs) =
   if (!EVENT_ID.test(eventId)) throw notFound();
   try {
     const cookie = cookieFor(eventId, request);
-    const known = await cookie.parse(request.headers.get('cookie'));
-    const checkout = typeof known === 'string' && KEY.test(known) ? await fetchTicketCheckout(context, eventId, known) : null;
+    const attempt = await readAttempt(cookie, request);
+    const checkout = attempt && await fetchTicketCheckout(context, eventId, attempt.key);
+    // A newly recorded order or refund supersedes a pending hold. An unanswered check on an
+    // existing order must not turn back into a confident "paid" just because it was paid last time.
+    if (attempt?.caution && checkout && checkout.ordered === attempt.ordered &&
+        !['released', 'refunded', 'cancelled', 'unresolved'].includes(checkout.state)) {
+      checkout.state = attempt.caution;
+    }
     // A finished or running checkout stays readable after sales stop
     const offer = checkout && checkout.state !== 'released' ? null : await fetchTicketOffer(context, eventId);
     if (!offer && !checkout) throw notFound();
     // A key is used for one checkout. After a released one, the next needs its own; the page still shows what happened
-    const key = !checkout && KEY.test(known) ? known : checkout && !offer ? known : crypto.randomUUID();
-    return data({ offer, checkout, requestKey: key }, { headers: { ...PRIVATE, 'set-cookie': await cookie.serialize(checkout ? known : key) } });
+    const key = attempt && !(checkout && offer) ? attempt.key : crypto.randomUUID();
+    const next = checkout && !offer ? attemptFor(key, checkout) : { key };
+    return data({ offer, checkout, requestKey: key }, { headers: { ...PRIVATE, 'set-cookie': await cookie.serialize(next) } });
   } catch (error) {
     throw unavailable(error);
   }
@@ -65,20 +86,26 @@ export const action = async ({ request, context, params }: ActionFunctionArgs) =
   const intent = form.get('intent');
   const here = `/tickets/${eventId}`;
   try {
+    const attempt = await readAttempt(cookie, request);
     if (intent === 'start') {
       const seats = Number(form.get('seats'));
       const quoted = Number(form.get(`total-${seats}`));
       const requestKey = String(form.get('requestKey') ?? '');
+      if (!attempt || attempt.key !== requestKey) {
+        return data({ error: 'This form is out of date. Reload to check your seats before trying again.' }, { status: 409 });
+      }
       const checkout = await startTicketCheckout(context, { eventId, seats, expectedTotalCents: quoted, email: String(form.get('email') ?? ''), requestKey });
       if (!checkout) throw notFound();
-      return redirect(here, { headers: { 'set-cookie': await cookie.serialize(requestKey) } });
+      return redirect(here, { headers: { 'set-cookie': await cookie.serialize(attemptFor(requestKey, checkout)) } });
     }
     if (intent === 'forget') return redirect(here, { headers: { 'set-cookie': await cookie.serialize('', { maxAge: 0 }) } });
-    const key = await cookie.parse(request.headers.get('cookie'));
-    const checkout = (intent === 'check' || intent === 'abandon') && KEY.test(key) ? await fetchTicketCheckout(context, eventId, key) : null;
-    if (checkout) {
-      await checkTicketCheckout(context, checkout.id, intent as 'check' | 'abandon');
-      return redirect(here);
+    if (attempt && (intent === 'check' || intent === 'abandon')) {
+      const checkout = await fetchTicketCheckout(context, eventId, attempt.key);
+      if (checkout) {
+        const checked = await checkTicketCheckout(context, checkout.id, intent);
+        if (!checked) throw notFound();
+        return redirect(here, { headers: { 'set-cookie': await cookie.serialize(attemptFor(attempt.key, checked)) } });
+      }
     }
     return data({ error: 'This checkout was not found in this browser.' }, { status: 400 });
   } catch (error) {
@@ -96,7 +123,7 @@ const when = (iso: string, timeZone: string | null) =>
   new Date(iso).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short', timeZone: timeZone ?? 'UTC' });
 
 const STATE: Record<TicketCheckout['state'], { title: string; text: string }> = {
-  awaiting_payment: { title: 'Your seats are held', text: 'They are not paid yet, so they are not booked.' },
+  awaiting_payment: { title: 'Your seats are held', text: 'Payment has not been confirmed. Check payment before giving up your seats.' },
   payment_unavailable: { title: 'Your seats are held', text: 'The payment could not be started. Check again in a moment.' },
   processing: { title: 'Your payment is processing', text: 'Your seats stay held. Check again in a moment.' },
   authorized: { title: 'Your seats are booked', text: 'Your payment is authorized. It has not been charged yet.' },

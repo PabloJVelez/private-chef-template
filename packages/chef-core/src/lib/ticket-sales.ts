@@ -10,10 +10,11 @@
  * An order is not a payment. Ordered, authorized, captured, refunded and unresolved are separate facts, and only
  * Medusa's payment records, checked against Stripe by payments/reconcile.ts, decide which one is true.
  */
+import { createHash } from 'node:crypto';
 import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
 import { ticketPrice, ticketSettings, type AcceptedBooking, type BookingTicketRecord } from './event-ticket';
-import { paymentSettings } from './payments/config';
+import { paymentSettings, PROVIDER_ID } from './payments/config';
 
 type Container = { resolve: (key: string) => any };
 
@@ -28,7 +29,7 @@ export type TicketSale = {
   cartId: string | null; orderId: string | null; displayId: number | null;
   order: 'none' | 'placed' | 'cancelled';
   seats: number; cents: number; email: string | null; expiresAt: string | null;
-  sessionId: string | null; collectionId: string | null; payment: SalePayment;
+  sessionId: string | null; paymentId: string | null; collectionId: string | null; payment: SalePayment;
   /** Captured and not refunded, as recorded here. */
   paidCents: number;
   /** The records do not agree. Never sold on top of, never released. */
@@ -40,6 +41,7 @@ export type TicketSale = {
 };
 export type TicketSales = { sales: TicketSale[]; sold: number; held: number; left: number; leftCents: number; problem: string | null };
 
+export const requestId = (eventId: string, requestKey: string) => `cart_ticket_${createHash('sha256').update(`${eventId}\n${requestKey}`).digest('hex').slice(0, 32)}`;
 export const SALE_KEY = 'chef_ticket_sale';
 export const cents = (amount: unknown) => Math.round(Number(amount ?? 0) * 100);
 export const saleOf = (metadata: any): SaleBinding | null => (metadata?.[SALE_KEY]?.version === 1 ? metadata[SALE_KEY] : null);
@@ -49,10 +51,11 @@ const linesTotal = (items: any[]) => items.reduce((sum, i) => sum + cents(i.unit
 const linesSeats = (items: any[]) => items.reduce((sum, i) => sum + Number(i.quantity), 0);
 
 const PAYMENT_FIELDS = ['id', 'amount', 'currency_code', 'metadata', 'payment_sessions.id', 'payment_sessions.status', 'payment_sessions.provider_id', 'payment_sessions.data',
-  'payments.id', 'payments.canceled_at', 'payments.data', 'payments.captures.amount', 'payments.refunds.amount'];
+  'payment_sessions.payment_collection_id', 'payment_sessions.amount', 'payment_sessions.currency_code',
+  'payments.id', 'payments.payment_session_id', 'payments.payment_collection_id', 'payments.provider_id', 'payments.amount', 'payments.currency_code', 'payments.canceled_at', 'payments.data', 'payments.captures.amount', 'payments.refunds.amount'];
 const CART_FIELDS = ['id', 'email', 'completed_at', 'currency_code', 'sales_channel_id', 'metadata', 'total', 'items.id', 'items.variant_id', 'items.product_id', 'items.quantity',
   'items.unit_price', 'items.tax_lines.id', 'items.adjustments.id', 'shipping_methods.id', 'credit_lines.amount', ...PAYMENT_FIELDS.map((f) => `payment_collection.${f}`)];
-const ORDER_FIELDS = ['id', 'display_id', 'email', 'canceled_at', 'status', 'metadata', 'total', 'items.id', 'items.variant_id', 'items.quantity', 'items.unit_price',
+const ORDER_FIELDS = ['id', 'display_id', 'email', 'currency_code', 'canceled_at', 'status', 'metadata', 'total', 'items.id', 'items.variant_id', 'items.quantity', 'items.unit_price',
   'shipping_methods.id', 'credit_lines.amount', ...PAYMENT_FIELDS.map((f) => `payment_collections.${f}`)];
 
 export async function readCart(container: Container, id: string): Promise<any | undefined> {
@@ -90,6 +93,9 @@ function paymentOf(collection: any, total: number, ordered: boolean): SalePaymen
 function mismatch(container: Container, ticket: BookingTicketRecord, event: AcceptedBooking, sale: SaleBinding | null, row: any, cartId: string | null): string | null {
   const account = paymentSettings(container)?.account;
   if (!sale) return 'it was not made by the ticket checkout';
+  if (!sale.request || sale.cart !== requestId(event.id, sale.request) || row.currency_code !== sale.currency ||
+      !Number.isSafeInteger(sale.seats) || sale.seats < 1 || !Number.isSafeInteger(sale.cents) || sale.cents < 1)
+    return 'its checkout identity or currency was changed';
   if (sale.tenant !== ticketSettings(container)?.tenant || sale.event !== event.id || sale.acceptance !== event.acceptanceExecution || sale.reservation !== event.acceptanceExecution ||
     sale.product !== ticket.productId || sale.variant !== ticket.variantId || sale.currency !== ticket.currency || (cartId && sale.cart !== cartId)) return 'it belongs to another booking or acceptance';
   if (account && sale.account !== account) return 'it was started on another payment account';
@@ -100,6 +106,62 @@ function mismatch(container: Container, ticket: BookingTicketRecord, event: Acce
   if (!items.length || items.some((i: any) => i.variant_id !== ticket.variantId || i.tax_lines?.length || i.adjustments?.length) || row.shipping_methods?.length || credited > refunded ||
     linesSeats(items) !== sale.seats || linesTotal(items) !== sale.cents || cents(row.total) + credited !== sale.cents) return 'its tickets or total were changed';
   return null;
+}
+
+const BINDING_FIELDS: (keyof SaleBinding)[] = [
+  'version', 'tenant', 'account', 'event', 'acceptance', 'reservation', 'product', 'variant', 'cart', 'request', 'seats', 'cents', 'currency', 'expires_at',
+];
+const matches = (sale: SaleBinding, other: SaleBinding | null) => other && BINDING_FIELDS.every((key) => sale[key] === other[key]);
+const LINK_CONFLICT = 'its order, checkout and payment records do not agree';
+
+/** Missing links after a crash can be filled from the original cart. A different owner is never repairable.
+ * Check both ends of the links: a singular cart.payment_collection can hide another link to the same collection. */
+async function saleLinks(container: Container, cartIds: string[], orderIds: string[], collectionIds: string[]) {
+  const rows = async (entity: string, fields: string[], key: string, ids: string[]) =>
+    ids.length ? (await query(container).graph({ entity, fields, filters: { [key]: ids } })).data as Record<string, string>[] : [];
+  const [byCart, byOrder, cartPayments, paymentCarts, paymentOrders] = await Promise.all([
+    rows('order_cart', ['cart_id', 'order_id'], 'cart_id', cartIds),
+    rows('order_cart', ['cart_id', 'order_id'], 'order_id', orderIds),
+    rows('cart_payment_collection', ['cart_id', 'payment_collection_id'], 'cart_id', cartIds),
+    rows('cart_payment_collection', ['cart_id', 'payment_collection_id'], 'payment_collection_id', collectionIds),
+    rows('order_payment_collection', ['order_id', 'payment_collection_id'], 'payment_collection_id', collectionIds),
+  ]);
+  const conflicts = (rows: Record<string, string>[], from: string, id: string, to: string, expected?: string) => {
+    const links = rows.filter((row) => row[from] === id);
+    return links.length > 1 || links.some((row) => row[to] !== expected);
+  };
+  return {
+    linked: (cart: string) => byCart.find((l) => l.cart_id === cart)?.order_id,
+    conflict: (cart: string, order?: string, collection?: string) =>
+      conflicts(byCart, 'cart_id', cart, 'order_id', order) ||
+      (order && conflicts(byOrder, 'order_id', order, 'cart_id', cart)) ||
+      conflicts(cartPayments, 'cart_id', cart, 'payment_collection_id', collection) ||
+      (collection && (conflicts(paymentCarts, 'payment_collection_id', collection, 'cart_id', cart) ||
+        conflicts(paymentOrders, 'payment_collection_id', collection, 'order_id', order))),
+  };
+}
+
+/** A collection belongs to this sale only if the session and any recorded payment do too.
+ * A cart may still be starting. An order can lack a payment after a crash, but never its original session. */
+function paymentProblem(sale: SaleBinding, cart: any, links: Awaited<ReturnType<typeof saleLinks>>, order?: any): string | null {
+  const collection = cart.payment_collection;
+  const linked = order?.payment_collections ?? [];
+  if (links.conflict(cart.id, order?.id, collection?.id) || linked.length > 1 || (linked.length && linked[0].id !== collection?.id))
+    return LINK_CONFLICT;
+  if (!collection) return order ? LINK_CONFLICT : null;
+  const correctTotal = (row: any) => row.currency_code === sale.currency && cents(row.amount) === sale.cents;
+  if (!matches(sale, saleOf(collection.metadata)) || !correctTotal(collection)) return LINK_CONFLICT;
+  const sessions = collection.payment_sessions ?? [];
+  const payments = collection.payments ?? [];
+  const session = sessionIn(collection);
+  const sameCollection = (row: any) => row.payment_collection_id === collection.id && row.provider_id === PROVIDER_ID && correctTotal(row);
+  if (sessions.some((s: any) => !sameCollection(s)) || payments.length > 1) return LINK_CONFLICT;
+  if (!session?.data?.id) return order || payments.length ? LINK_CONFLICT : null;
+  const sameIntent = (data: any) => data?.id === session.data.id && data.session_id === session.id && data.store === sale.tenant &&
+    data.connected_account_id === sale.account && data.amount === sale.cents && data.currency === sale.currency;
+  if (sessions.length !== 1 || !sameIntent(session.data)) return LINK_CONFLICT;
+  const [payment] = payments;
+  return payment && (!sameCollection(payment) || payment.payment_session_id !== session.id || !sameIntent(payment.data)) ? LINK_CONFLICT : null;
 }
 
 /** Every checkout and order that names this ticket, by variant, product or SKU, deleted order lines included. */
@@ -113,31 +175,34 @@ export async function readTicketSales(container: Container, event: AcceptedBooki
   const cartIds = unique<string>(cartLines.map((l: any) => l.cart_id));
   const orderItems = orderLines.length ? await orders.listOrderItems({ item_id: orderLines.map((l: any) => l.id) }, { select: ['id', 'order_id', 'item_id'], take: null }) : [];
   const orderIds = unique<string>(orderItems.map((i: any) => i.order_id));
-  const [carts, placed, links, reservations] = await Promise.all([
+  const [carts, placed, reservations] = await Promise.all([
     cartIds.length ? query(container).graph({ entity: 'cart', fields: CART_FIELDS, filters: { id: cartIds } }) : { data: [] },
     orderIds.length ? query(container).graph({ entity: 'order', fields: ORDER_FIELDS, filters: { id: orderIds } }) : { data: [] },
-    cartIds.length ? query(container).graph({ entity: 'order_cart', fields: ['cart_id', 'order_id'], filters: { cart_id: cartIds } }) : { data: [] },
     container.resolve(Modules.INVENTORY).listReservationItems({ inventory_item_id: ticket.itemId }, { select: ['id', 'line_item_id', 'quantity'], take: null }),
   ]);
-  const linked = new Map<string, string>(links.data.map((l: any) => [l.cart_id, l.order_id]));
+  const links = await saleLinks(container, cartIds, orderIds, unique<string>(carts.data.map((c: any) => c.payment_collection?.id).filter(Boolean)));
   const sales: TicketSale[] = [];
 
   for (const order of placed.data) {
     const sale = saleOf(order.metadata);
     const cart = sale && carts.data.find((c: any) => c.id === sale.cart);
-    const collection = order.payment_collections?.[0] ?? cart?.payment_collection;
+    const collection = cart?.payment_collection;
     const total = sale?.cents ?? linesTotal(order.items ?? []);
     const cancelled = Boolean(order.canceled_at) || order.status === 'canceled';
     const payment = paymentOf(collection, total, true);
     const stocked = (item: any) => reservations.filter((r: any) => r.line_item_id === item.id).reduce((sum: number, r: any) => sum + Number(r.quantity), 0) === Number(item.quantity);
     // Killed between the order and the rest of its completion (Medusa keeps such an order): finished by the next check
-    const unfinished = !sale || linked.get(sale.cart) !== order.id || !order.payment_collections?.length || !cart?.completed_at || (!cancelled && !order.items.every(stocked));
-    const wrong = mismatch(container, ticket, event, sale, order, null) ?? ((order.payment_collections?.length ?? 0) > 1 ? 'it has more than one payment collection' : null);
+    const unfinished = !sale || links.linked(sale.cart) !== order.id || !order.payment_collections?.length || !cart?.completed_at || (!cancelled && !order.items.every(stocked));
+    const wrong = mismatch(container, ticket, event, sale, order, null) ??
+      (!sale || !cart || cart.email !== order.email || !matches(sale, saleOf(cart.metadata)) ||
+       placed.data.some((other: any) => other.id !== order.id && saleOf(other.metadata)?.cart === cart.id)
+        ? LINK_CONFLICT : mismatch(container, ticket, event, sale, cart, cart.id) ?? paymentProblem(sale, cart, links, order));
     const interrupted = !wrong && unfinished;
     const problem = wrong ?? (interrupted ? 'its order was interrupted before it was complete' : null);
     sales.push({
       cartId: sale?.cart ?? null, orderId: order.id, displayId: order.display_id ?? null, order: cancelled ? 'cancelled' : 'placed', seats: sale?.seats ?? linesSeats(order.items ?? []), cents: total,
-      email: order.email ?? null, expiresAt: null, sessionId: sessionIn(collection)?.id ?? null, collectionId: collection?.id ?? null, payment, paidCents: paidOf(collection), problem, interrupted,
+      email: order.email ?? null, expiresAt: null, sessionId: sessionIn(collection)?.id ?? null, collectionId: collection?.id ?? null,
+      paymentId: collection?.payments?.[0]?.id ?? null, payment: wrong ? 'unresolved' : payment, paidCents: wrong ? 0 : paidOf(collection), problem, interrupted,
       settled: cancelled && !problem && (payment === 'voided' || payment === 'refunded'),
     });
   }
@@ -146,12 +211,13 @@ export async function readTicketSales(container: Container, event: AcceptedBooki
     const sale = saleOf(cart.metadata);
     const total = sale?.cents ?? linesTotal(cart.items ?? []);
     const payment = paymentOf(cart.payment_collection, total, false);
-    const problem = mismatch(container, ticket, event, sale, cart, cart.id) ?? (linked.has(cart.id) || cart.completed_at ? 'its order is missing' : null);
+    const problem = mismatch(container, ticket, event, sale, cart, cart.id) ??
+      (sale && paymentProblem(sale, cart, links)) ?? (links.linked(cart.id) || cart.completed_at ? 'its order is missing' : null);
     sales.push({
       cartId: cart.id, orderId: null, displayId: null, order: 'none', seats: sale?.seats ?? linesSeats(cart.items ?? []), cents: total, email: cart.email ?? null,
       expiresAt: sale?.expires_at ?? null, sessionId: sessionIn(cart.payment_collection)?.id ?? null, collectionId: cart.payment_collection?.id ?? null,
       // Paid for a booking that had ended, and paid back: kept as the record of that money
-      payment, paidCents: paidOf(cart.payment_collection), problem, interrupted: false, settled: !problem && (payment === 'voided' || payment === 'refunded'),
+      paymentId: cart.payment_collection?.payments?.[0]?.id ?? null, payment: problem ? 'unresolved' : payment, paidCents: problem ? 0 : paidOf(cart.payment_collection), problem, interrupted: false, settled: !problem && (payment === 'voided' || payment === 'refunded'),
     });
   }
 

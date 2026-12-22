@@ -39,17 +39,52 @@ it('after a lost answer the same key finds the checkout, and a released one gets
   answers({ 'GET /store/ticket-checkouts': [200, { checkout }] });
   expect((await get(cookie)).data).toMatchObject({ offer: null, checkout, requestKey: data.requestKey });
   answers({ 'GET /store/ticket-checkouts': [200, { checkout: { ...checkout, state: 'released' } }], 'GET /store/ticket-sales/ev_1': [200, { offer }] });
-  expect((await get(cookie)).data.requestKey).not.toBe(data.requestKey);
+  const next = await get(cookie);
+  expect(next.data.checkout.state).toBe('released');
+  expect(next.data.requestKey).not.toBe(data.requestKey);
+  // The next POST commits but its redirect is lost. Only the cookie set by the GET survived.
+  const nextCookie = cookieOf(next.init).split(';')[0];
+  answers({ 'GET /store/ticket-checkouts': [200, { checkout }] });
+  expect((await get(nextCookie)).data).toMatchObject({ offer: null, checkout, requestKey: next.data.requestKey });
+  expect(new URL(medusaFetch.mock.calls[0][1], url).searchParams.get('requestKey')).toBe(next.data.requestKey);
 });
 
 it('sends the total that was shown; a refusal is shown, and an unknown result says it is safe to try again', async () => {
-  const fields = { intent: 'start', seats: '1', 'total-1': '100', email: 'a@guest.test', requestKey: 'k' };
+  answers({ 'GET /store/ticket-sales/ev_1': [200, { offer }] });
+  const { data: { requestKey }, init } = await get();
+  const cookie = cookieOf(init).split(';')[0];
+  const fields = { intent: 'start', seats: '1', 'total-1': '100', email: 'a@guest.test', requestKey };
   answers({ 'POST /store/ticket-checkouts': [409, { message: 'The tickets left or their price changed.' }] });
-  expect(await post(fields)).toMatchObject({ data: { error: 'The tickets left or their price changed.' }, init: { status: 409 } });
-  expect(JSON.parse((medusaFetch as jest.Mock).mock.calls[0][2].body)).toEqual({ eventId: 'ev_1', seats: 1, expectedTotalCents: 100, email: 'a@guest.test', requestKey: 'k' });
+  expect(await post(fields, cookie)).toMatchObject({ data: { error: 'The tickets left or their price changed.' }, init: { status: 409 } });
+  expect(JSON.parse((medusaFetch as jest.Mock).mock.calls[0][2].body)).toEqual({ eventId: 'ev_1', seats: 1, expectedTotalCents: 100, email: 'a@guest.test', requestKey });
   answers({ 'POST /store/ticket-checkouts': [500, {}] });
   jest.spyOn(console, 'error').mockImplementation(() => {});
-  expect(await post(fields)).toMatchObject({ data: { error: expect.stringMatching(/never charged or booked twice/) }, init: { status: 502 } });
+  expect(await post(fields, cookie)).toMatchObject({ data: { error: expect.stringMatching(/never charged or booked twice/) }, init: { status: 502 } });
+});
+
+it('refuses an old form rather than starting a hold that this browser cannot recover', async () => {
+  answers({ 'GET /store/ticket-sales/ev_1': [200, { offer }] });
+  const old = await get();
+  const current = await get();
+  medusaFetch.mockClear();
+  expect(await post({ intent: 'start', requestKey: old.data.requestKey }, cookieOf(current.init))).toMatchObject({ init: { status: 409 } });
+  expect(medusaFetch).not.toHaveBeenCalled();
+});
+
+it.each(['processing', 'unresolved'])('preserves %s over a redirect and reload until a new answer', async (state) => {
+  answers({ 'GET /store/ticket-sales/ev_1': [200, { offer }] });
+  const cookie = cookieOf((await get()).init).split(';')[0];
+  const path = 'POST /store/ticket-checkouts/cart_ticket_x/check';
+  answers({ 'GET /store/ticket-checkouts': [200, { checkout }], [path]: [200, { checkout: { ...checkout, state } }] });
+  const response = await post({ intent: 'check' }, cookie);
+  const redirect = await get(cookieOf(response).split(';')[0]);
+  expect(redirect.data.checkout.state).toBe(state);
+  const reload = await get(cookieOf(redirect.init).split(';')[0]);
+  expect(reload.data.checkout.state).toBe(state);
+  const paid = { ...checkout, ordered: true, state: 'paid' };
+  answers({ 'GET /store/ticket-checkouts': [200, { checkout: paid }], [path]: [200, { checkout: paid }] });
+  const reply = await post({ intent: 'check' }, cookieOf(reload.init).split(';')[0]);
+  expect((await get(cookieOf(reply).split(';')[0])).data.checkout.state).toBe('paid');
 });
 
 export {};
