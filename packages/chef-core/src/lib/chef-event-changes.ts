@@ -44,6 +44,8 @@ export const acceptEventBody = z.strictObject({
   expectedRevision: revision,
   /** The total shown to the chef, in dollars: accepting confirms this amount. */
   expectedTotalPrice: z.number().min(0),
+  /** Clients from before tickets can only start a non-ticketed booking. */
+  expectedTicketsEnabled: z.boolean().optional(),
   expectedDurationMinutes: z.number().int().min(1).max(1440).optional(),
   /** Made by the browser for one Accept click and sent again with every retry of it. */
   requestKey: z.string().regex(/^[A-Za-z0-9-]{16,64}$/, 'Invalid request key'),

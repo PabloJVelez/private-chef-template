@@ -1,6 +1,6 @@
 /**
- * One chef event in Admin, from apps/medusa/src/api/admin/chef-events/[id]/route.ts. GET leaves out the
- * ticket-availability lookup (pending requests have no ticket product) and adds the revision. POST changes the details
+ * One chef event in Admin, from apps/medusa/src/api/admin/chef-events/[id]/route.ts. GET adds the
+ * revision and, for a booking with one, its ticket. POST changes the details
  * of a pending request: not its status, its time or, unless the chef sends one, its price. DELETE is not part of
  * chef-core: a rejected or cancelled request is kept.
  */
@@ -13,6 +13,7 @@ import { CHEF_EVENT_MODULE } from "../../../../modules/chef-event"
 import type ChefEventModuleService from "../../../../modules/chef-event/service"
 import { SCHEDULING_MODULE } from "../../../../modules/scheduling"
 import type SchedulingModuleService from "../../../../modules/scheduling/service"
+import { ticketSummary } from "../../../../lib/event-ticket"
 import { bookingReleaseStatus } from "../../../../lib/event-cancellation"
 import { updateChefEventWorkflow } from "../../../../workflows/change-chef-event"
 
@@ -28,9 +29,11 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
   // Keep ordinary reads identical to the event returned by an edit or replay.
   const chefEvent = revisedEvent(found)
   const releaseStatus = await bookingReleaseStatus(req.scope, event)
+  const ticket = await ticketSummary(req.scope, event)
   res.json({
     chefEvent: {
       ...chefEvent,
+      ...(ticket ? { ticket } : {}),
       ...(reservationPending ? { reservationPending: true } : {}),
       ...(releaseStatus ? { releaseStatus } : {}),
       ...(releaseStatus === "pending" ? { releasePending: true } : {}),

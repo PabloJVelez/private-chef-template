@@ -261,7 +261,7 @@ class ChefEventModuleService extends MedusaService({
    */
   @InjectTransactionManager()
   async finishAcceptance(
-    input: { attemptId: string; eventId: string; acceptedBy: string; chefNotes: string | null; emailGuest: boolean },
+    input: { attemptId: string; eventId: string; acceptedBy: string; chefNotes: string | null; emailGuest: boolean; productId?: string },
     @MedusaContext() context: Context<EntityManager> = {},
   ) {
     const [attempt] = await this.listAcceptanceAttempts({ id: input.attemptId, event_id: input.eventId }, { take: 1 }, context);
@@ -280,6 +280,8 @@ class ChefEventModuleService extends MedusaService({
       estimatedDuration: event.availabilitySnapshot?.duration_minutes ?? event.estimatedDuration,
       chefNotes: input.chefNotes,
       sendAcceptanceEmail: input.emailGuest,
+      // The booking's draft ticket, when the store makes them (lib/event-ticket.ts)
+      ...(input.productId ? { productId: input.productId } : {}),
     };
     if (input.emailGuest) {
       const eventBus = (this as unknown as { eventBusModuleService_?: { emit(messages: unknown, options?: Record<string, unknown>): Promise<void> } })

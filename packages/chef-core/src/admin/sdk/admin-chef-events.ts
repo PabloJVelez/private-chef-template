@@ -93,7 +93,8 @@ export interface AdminChefEventDTO {
   lastEmailSentAt?: Date
   customEmailRecipients?: string[]
   additionalCharges?: AdminChefEventAdditionalCharge[] | null
-  /** Present on GET detail when productId is set (tickets remaining) */
+  /** The booking's draft ticket (GET detail, when productId is set) */
+  ticket?: { state: 'ready'; status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number } | { state: 'unverified' }
   availableTickets?: number
   tipAmount?: number | null
   tipMethod?: string | null
@@ -239,7 +240,7 @@ export class AdminChefEventsResource {
   }
 
   /** Accept a pending request at the total shown, protecting its time. Sending the same key again cannot accept twice */
-  accept(id: string, data: { expectedRevision: string; expectedTotalPrice: number; expectedDurationMinutes: number; requestKey: string; chefNotes?: string; emailGuest: boolean }) {
+  accept(id: string, data: { expectedRevision: string; expectedTotalPrice: number; expectedDurationMinutes: number; expectedTicketsEnabled: boolean; requestKey: string; chefNotes?: string; emailGuest: boolean }) {
     return this.change<{ guestEmail: 'queued' | 'off'; replayed: boolean }>(`${id}/accept`, data)
   }
 

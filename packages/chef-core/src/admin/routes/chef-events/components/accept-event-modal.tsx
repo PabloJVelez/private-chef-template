@@ -1,9 +1,9 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Button, Checkbox, FocusModal, Label, Textarea, toast } from "@medusajs/ui"
 import { refusalOf, useAdminAcceptChefEventMutation } from "../../../hooks/chef-events"
 import { GOOGLE_UNVERIFIED } from "../../../../lib/acceptance-messages"
 import { useAdminRetrieveExperienceType } from "../../../hooks/experience-types"
-import { useEmailEnabled } from "../../../hooks/chef-workspace"
+import { useWorkspaceNotifications } from "../../../hooks/chef-workspace"
 import type { AdminRevisedChefEventDTO } from "../../../sdk/admin-chef-events"
 
 const usd = (value: number) => value.toLocaleString("en-US", { style: "currency", currency: "USD" })
@@ -17,7 +17,7 @@ export const arrivalText = (event: AdminRevisedChefEventDTO) =>
   }) + (event.timeZone ? ` (${event.timeZone})` : "")
 
 /**
- * The template's Accept modal, without the ticket product (BTS-34). Accepting confirms the event at the total shown and
+ * The template's Accept modal (BTS-34). Accepting confirms the event at the total shown and
  * protects its time. One click is one acceptance: its key is sent again with every retry, so it cannot apply twice.
  */
 export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevisedChefEventDTO; onClose: () => void }) => {
@@ -26,8 +26,17 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
   const [requestKey] = useState(() => crypto.randomUUID())
   const experience = useAdminRetrieveExperienceType(chefEvent.experience_type_id ?? "")
   const [reviewed, setReviewed] = useState<number>()
-  const [submitted, setSubmitted] = useState<{ minutes: number; email: boolean }>()
-  const emailEnabled = useEmailEnabled()
+  const [submitted, setSubmitted] = useState<{ minutes: number; email: boolean; tickets: boolean }>()
+  const settings = useWorkspaceNotifications()
+  const emailEnabled = settings.data?.email_enabled
+  const current = settings.isSuccess && !settings.isFetching ? settings.data.tickets_enabled : undefined
+  // Do not silently replace the decision under an open dialog when the query refreshes.
+  const [reviewedTickets, setReviewedTickets] = useState<boolean>()
+  useEffect(() => {
+    if (typeof current === "boolean") setReviewedTickets((previous) => previous ?? current)
+  }, [current])
+  const tickets = submitted?.tickets ?? reviewedTickets
+  const settingsReady = typeof current === "boolean" && tickets === current
   const [emailGuest, setEmailGuest] = useState(true)
   const [chefNotes, setChefNotes] = useState("")
   const [problem, setProblem] = useState<{ message: string; uncertain: boolean; retry?: boolean }>()
@@ -38,11 +47,11 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
   // A lost response must replay exactly what was submitted, even if settings were reloaded.
   const minutes = submitted?.minutes ?? experience.data?.duration_minutes
   const changed = minutes !== chefEvent.estimatedDuration
-  const ready = !!minutes && !experience.isFetching && !experience.isError && (!changed || reviewed === minutes)
+  const ready = settingsReady && !!minutes && !experience.isFetching && !experience.isError && (!changed || reviewed === minutes)
 
   const submit = async () => {
-    if (!minutes || (!submitted && !ready)) return
-    const choice = submitted ?? { minutes, email: emailEnabled === true && emailGuest }
+    if (!minutes || tickets === undefined || (!submitted && !ready)) return
+    const choice = submitted ?? { minutes, tickets, email: emailEnabled === true && emailGuest }
     setSubmitted(choice)
     setProblem(undefined)
     try {
@@ -50,6 +59,7 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
         expectedRevision,
         expectedTotalPrice: total,
         expectedDurationMinutes: choice.minutes,
+        expectedTicketsEnabled: choice.tickets,
         requestKey,
         chefNotes: chefNotes.trim() || undefined,
         emailGuest: choice.email,
@@ -97,7 +107,19 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
                     </Label>
                   </div>
                 ) : <p>Duration: {minutes} minutes.</p>}
-                <p className="text-ui-fg-subtle text-sm">No ticket or payment link is created. Arrange payment with the guest yourself.</p>
+                {!submitted && !settingsReady ? (
+                  settings.isFetching || settings.isPending ? <p role="status">Checking ticket settings…</p> :
+                  typeof current !== "boolean" ? (
+                    <div role="alert" className="space-y-2">
+                      <p>Ticket settings unavailable. Check them before accepting.</p>
+                      <Button variant="secondary" onClick={() => void settings.refetch()}>Retry Settings</Button>
+                    </div>
+                  ) : <p role="alert">Ticket settings changed. Close and reopen Accept to review them.</p>
+                ) : (
+                  <p className="text-ui-fg-subtle text-sm">{tickets
+                    ? `A draft with ${chefEvent.partySize} digital tickets is created. It is not for sale and the guest gets no link. Ticketed bookings cannot be cancelled yet. Arrange payment with the guest yourself.`
+                    : "No ticket or payment link is created. Arrange payment with the guest yourself."}</p>
+                )}
               </>
             )}
             {emailEnabled === false ? (
