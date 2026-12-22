@@ -93,7 +93,8 @@ export interface AdminChefEventDTO {
   lastEmailSentAt?: Date
   customEmailRecipients?: string[]
   additionalCharges?: AdminChefEventAdditionalCharge[] | null
-  /** Present on GET detail when productId is set (tickets remaining) */
+  /** The booking's draft ticket (GET detail, when productId is set) */
+  ticket?: { state: 'ready'; status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number } | { state: 'unverified' }
   availableTickets?: number
   tipAmount?: number | null
   tipMethod?: string | null

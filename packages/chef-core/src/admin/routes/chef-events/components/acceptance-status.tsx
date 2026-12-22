@@ -17,6 +17,28 @@ export const AcceptedTime = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDT
     </div>
   ) : null
 
+const money = (value: number, currency: string) => value.toLocaleString("en-US", { style: "currency", currency: currency.toUpperCase() })
+
+/** The booking's digital ticket. It is not for sale: nothing here links to it. */
+export const BookingTicket = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO }) => {
+  const { ticket } = chefEvent
+  if (!ticket) return null
+  if (ticket.state === "unverified")
+    return (
+      <div role="alert" className="rounded-md border border-ui-tag-orange-border bg-ui-tag-orange-bg px-4 py-3">
+        <Text size="small">This booking's ticket could not be verified. It may have been changed or deleted in Products. The booking and its reserved time are not affected.</Text>
+      </div>
+    )
+  return (
+    <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle px-4 py-3">
+      <Text size="small">
+        {ticket.status === "draft" ? "Draft ticket" : "Ticket"}: {ticket.quantity} at {money(ticket.unitPrice, ticket.currency)} each. Not for sale, and no link was sent to the guest.
+        {ticket.unallocatedCents > 0 && ` The agreed total does not divide evenly: ${money(ticket.unallocatedCents / 100, ticket.currency)} is not in the ticket price.`}
+      </Text>
+    </div>
+  )
+}
+
 /**
  * A request whose acceptance stopped part-way (a lost answer, a closed tab, a restart). Finishing it runs that same
  * acceptance again: it is confirmed, or, if its time was taken meanwhile, it returns to pending. It cannot apply twice.

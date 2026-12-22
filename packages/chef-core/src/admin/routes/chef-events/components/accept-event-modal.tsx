@@ -3,7 +3,7 @@ import { Button, Checkbox, FocusModal, Label, Textarea, toast } from "@medusajs/
 import { refusalOf, useAdminAcceptChefEventMutation } from "../../../hooks/chef-events"
 import { GOOGLE_UNVERIFIED } from "../../../../lib/acceptance-messages"
 import { useAdminRetrieveExperienceType } from "../../../hooks/experience-types"
-import { useEmailEnabled } from "../../../hooks/chef-workspace"
+import { useEmailEnabled, useTicketsEnabled } from "../../../hooks/chef-workspace"
 import type { AdminRevisedChefEventDTO } from "../../../sdk/admin-chef-events"
 
 const usd = (value: number) => value.toLocaleString("en-US", { style: "currency", currency: "USD" })
@@ -17,7 +17,7 @@ export const arrivalText = (event: AdminRevisedChefEventDTO) =>
   }) + (event.timeZone ? ` (${event.timeZone})` : "")
 
 /**
- * The template's Accept modal, without the ticket product (BTS-34). Accepting confirms the event at the total shown and
+ * The template's Accept modal (BTS-34). Accepting confirms the event at the total shown and
  * protects its time. One click is one acceptance: its key is sent again with every retry, so it cannot apply twice.
  */
 export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevisedChefEventDTO; onClose: () => void }) => {
@@ -28,6 +28,7 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
   const [reviewed, setReviewed] = useState<number>()
   const [submitted, setSubmitted] = useState<{ minutes: number; email: boolean }>()
   const emailEnabled = useEmailEnabled()
+  const ticketsEnabled = useTicketsEnabled()
   const [emailGuest, setEmailGuest] = useState(true)
   const [chefNotes, setChefNotes] = useState("")
   const [problem, setProblem] = useState<{ message: string; uncertain: boolean; retry?: boolean }>()
@@ -97,7 +98,9 @@ export const AcceptEventModal = ({ chefEvent, onClose }: { chefEvent: AdminRevis
                     </Label>
                   </div>
                 ) : <p>Duration: {minutes} minutes.</p>}
-                <p className="text-ui-fg-subtle text-sm">No ticket or payment link is created. Arrange payment with the guest yourself.</p>
+                <p className="text-ui-fg-subtle text-sm">{ticketsEnabled
+                    ? `A draft with ${chefEvent.partySize} digital tickets is created. It is not for sale and the guest gets no link. Arrange payment with the guest yourself.`
+                    : "No ticket or payment link is created. Arrange payment with the guest yourself."}</p>
               </>
             )}
             {emailEnabled === false ? (

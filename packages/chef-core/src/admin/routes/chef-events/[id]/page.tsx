@@ -5,7 +5,7 @@ import { useParams, type UIMatch } from "react-router-dom"
 import { ChefEventEditForm } from "../components/chef-event-edit-form"
 import { EndEventModal } from "../components/end-event-modal"
 import { AcceptEventModal } from "../components/accept-event-modal"
-import { AcceptanceInProgress, AcceptedTime } from "../components/acceptance-status"
+import { AcceptanceInProgress, AcceptedTime, BookingTicket } from "../components/acceptance-status"
 import { CancelBookingModal, CancelledBooking, cancelBookingBlocked } from "../components/cancel-booking"
 import { ChefEventDetails } from "../components/chef-event-details"
 import { MenuDetails } from "../components/menu-details"
@@ -100,6 +100,7 @@ const ChefEventDetailPage = () => {
       <div className="p-6 space-y-6">
         {(accepting || chefEvent.reservationPending) && <AcceptanceInProgress chefEvent={chefEvent} />}
         {chefEvent.status === "confirmed" && <AcceptedTime chefEvent={chefEvent} />}
+        {chefEvent.status === "confirmed" && <BookingTicket chefEvent={chefEvent} />}
         {chefEvent.status === "cancelled" && <CancelledBooking chefEvent={chefEvent} />}
         <Body
           key={chefEvent.id}

@@ -1,5 +1,5 @@
 /**
- * Accepting a pending request: the template's accept-chef-event workflow, without a ticket product (deferred until payments), its Google Calendar sync and its PostgreSQL-only statements.
+ * Accepting a pending request: the template's accept-chef-event workflow, without its Google Calendar sync and its PostgreSQL-only statements. The ticket product is optional and off by default (event-ticket.ts).
  *
  * The guarantee: a pending request holds no time. Accepting one claims its whole occupied interval (buffers included)
  * as a reservation, and the claim is refused when it overlaps any other held or confirmed reservation
@@ -10,6 +10,9 @@
  * attempt can be run again any number of times (a lost answer, a restart part-way): each step finds what the last run
  * did and continues. Stopped part-way, the request shows as being accepted until the attempt is run again
  * (`resumeAcceptance`): either it is confirmed, or its time was taken and it returns to pending.
+ *
+ * With tickets on, the draft ticket is made while the time is held and before the booking is confirmed, and the booking
+ * is confirmed and linked to it in one write. From the hold on, a failure never frees the time or undoes the ticket.
  */
 import { createHash } from 'node:crypto';
 import type { ILockingModule } from '@medusajs/framework/types';
@@ -18,6 +21,7 @@ import { ACCEPTANCE_POLICY_MESSAGES, GOOGLE_CONFLICT, GOOGLE_STOPPED, GOOGLE_UNV
 import { googleCheck, googleFingerprint, requireSlot, type GoogleVerdict } from './availability/query';
 import { AvailabilityPolicyError } from './availability/policy-error';
 import { currentArrival } from './event-reschedule';
+import { ensureTicket, publishTicket, ticketPrice, ticketsEnabled, ticketStarted, TICKET_UNVERIFIED } from './event-ticket';
 import { chefEmailSettings } from './request-emails';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
 import { EVENT_CHANGED, isChangeable } from '../modules/chef-event/changes';
@@ -75,6 +79,8 @@ async function eligibleInterval(container: Container, event: any, revision: stri
   if (!(total > 0)) refuse('This request has no total yet. Set the total before accepting it.');
   if (Math.round(total * 100) !== Math.round(command.expectedTotalPrice * 100))
     throw new MedusaError(MedusaError.Types.CONFLICT, EVENT_CHANGED);
+  if (ticketsEnabled(container) && ticketPrice(event.totalPrice, event.partySize).unit < 1)
+    refuse('The total is less than one cent per guest, so tickets cannot be made for it. Change the total before accepting.');
   try {
     return await reviewedInterval(container, event, command.expectedDurationMinutes ?? event.estimatedDuration);
   } catch (error) {
@@ -192,6 +198,7 @@ async function settleAttempt(container: Container, eventId: string, attemptId: s
     throw new MedusaError(MedusaError.Types.CONFLICT, BOOKING_CANCELLED);
   const owner = { id: attemptId, ownerId: eventId, attemptId };
   if (attempt.state === 'active') {
+    let productId: string | undefined;
     const event = await events(container).retrieveChefEvent(eventId);
     if (event.status === 'pending' && event.acceptanceToken === attemptId) {
       const schedule = scheduling(container);
@@ -200,6 +207,8 @@ async function settleAttempt(container: Container, eventId: string, attemptId: s
       const [held] = await schedule.listReservations({ id: attemptId }, { take: 1 });
       try {
         if (!held) {
+          // A ticket is only ever made under a hold. Without one, its hold was lost: never undo or re-claim on a guess.
+          if (await ticketStarted(container, eventId)) throw new MedusaError(MedusaError.Types.CONFLICT, TICKET_UNVERIFIED);
           // Before a first claim, even on restart: the request revision does not cover
           // changes to the chef's hours, buffers, duration, notice rules or time zone.
           const snapshot = event.availabilitySnapshot;
@@ -228,6 +237,9 @@ async function settleAttempt(container: Container, eventId: string, attemptId: s
           : 'That time is no longer available as reviewed. The request is still pending. Check the schedule before accepting again.';
         throw new MedusaError(MedusaError.Types.CONFLICT, aborted ? message : EVENT_CHANGED);
       }
+      // Outside the catch above: a ticket failure keeps the hold and the attempt, to be finished later.
+      if (ticketsEnabled(container) || (held && (await ticketStarted(container, eventId))))
+        productId = await ensureTicket(container, event, attemptId);
     }
     const input = typeof attempt.input === 'string' ? JSON.parse(attempt.input) : attempt.input;
     await events(container).finishAcceptance({
@@ -237,10 +249,12 @@ async function settleAttempt(container: Container, eventId: string, attemptId: s
       chefNotes: input.chefNotes,
       // What the chef chose, and only while the store's email is on: with it off, nothing is queued to send later
       emailGuest: input.emailGuest === true && chefEmailSettings(container as any) !== null,
+      productId,
     });
   }
   // A held reservation already protects the time: confirming it records that the event is booked
   await scheduling(container).confirm(owner);
   const { event, revision } = await events(container).readRevisedEvent(eventId);
+  await publishTicket(container, event, attemptId);
   return { event, revision, replayed: !started };
 }

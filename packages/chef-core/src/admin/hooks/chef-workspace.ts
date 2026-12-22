@@ -22,6 +22,15 @@ export function useEmailEnabled() {
   return data?.email_enabled;
 }
 
+/** Whether accepting makes a draft ticket (undefined until known). */
+export function useTicketsEnabled() {
+  const { data } = useQuery({
+    queryKey: ['chef-workspace', 'notifications'],
+    queryFn: () => sdk.admin.chefWorkspace.notifications(),
+  });
+  return data?.tickets_enabled;
+}
+
 // Existing event mutations already invalidate this prefix, including these read projections.
 export function useAdminWorkspaceRequests(query: AdminListChefEventsQuery = {}) {
   return useQuery({
