@@ -67,7 +67,7 @@ The template's PostgreSQL acceptance steps (`claimAcceptance`, `finalizeAcceptan
 not used: it has no dashboard overrides, and the dashboard would not load its stylesheet. The pages use the
 dashboard's copies of React, the router, the query client and `@medusajs/ui`.
 
-Left out, with what they belong to: receipts of events, the ticket product and purchase link of an accepted event, customized event
+Left out, with what they belong to: receipts of events, the ticket purchase link of an accepted event, customized event
 menus, Google Calendar sync and cancellation review, the order page's payout breakdown, Social Gallery, Sous Chef.
 
 Keep the template’s UI and behavior unless a deviation is explicitly approved. As in the template, open a
@@ -176,9 +176,18 @@ Differences in what a save does:
   service serializes settlement of the same attempt inside the store, not competing bookings across events.
   An owned hold stays protected even if the schedule changes. A confirmed event whose hold still needs the last
   transition offers Finish Acceptance without changing the booking or queuing another notice.
-- **No ticket product, purchase link, deposit or deadline** (the template created a published digital product and
-  emailed its link). The guest's notice says the chef will contact them about payment. Google sync is not ported.
-- Accepted events are read-only in this pilot, apart from cancelling them.
+- **Optional draft ticket, no sale.** The app can enable drafts with `projectConfig.chefTickets.enabled`.
+  Admin waits for the setting and submits `expectedTicketsEnabled`. A mismatch is 409 before any attempt or hold.
+  Older clients can start bookings only with tickets off. Finish and same-key retries use the decision recorded
+  on the attempt, not the current setting. Pre-ticket attempts never gain a ticket during recovery.
+- Under the owned hold, `lib/event-ticket.ts` creates a single digital draft. Linking it and showing it as ready
+  both require its identity, owner, quantity, variant settings, stock, currency, price and rounding to match the
+  booking, without a shipping profile or sales channel. A mismatch keeps the hold or booking and requires review.
+- `lib/ticket-catalog.ts` protects product updates, sales-channel additions and guest carts even after drafts are
+  switched off. Use the Admin routes instead of raw catalog/link workflows. CSV confirmations cannot identify
+  the products affected, so use individual or batch edits instead in stores with ticket drafts.
+- No purchase link, deposit or deadline. The guest's notice says the chef will contact them about payment.
+  Accepted events are read-only apart from cancellation of eligible, non-ticketed bookings.
 
 ## Cancelling a confirmed booking
 

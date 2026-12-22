@@ -13,22 +13,17 @@ export function useStorefrontUrl() {
   return data?.url ?? null;
 }
 
-/** Whether this store sends email (undefined until known). */
-export function useEmailEnabled() {
-  const { data } = useQuery({
+export function useWorkspaceNotifications() {
+  return useQuery({
     queryKey: ['chef-workspace', 'notifications'],
     queryFn: () => sdk.admin.chefWorkspace.notifications(),
+    refetchOnMount: 'always',
   });
-  return data?.email_enabled;
 }
 
-/** Whether accepting makes a draft ticket (undefined until known). */
-export function useTicketsEnabled() {
-  const { data } = useQuery({
-    queryKey: ['chef-workspace', 'notifications'],
-    queryFn: () => sdk.admin.chefWorkspace.notifications(),
-  });
-  return data?.tickets_enabled;
+/** Whether this store sends email (undefined until known). */
+export function useEmailEnabled() {
+  return useWorkspaceNotifications().data?.email_enabled;
 }
 
 // Existing event mutations already invalidate this prefix, including these read projections.

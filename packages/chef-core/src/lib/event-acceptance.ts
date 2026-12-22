@@ -54,6 +54,7 @@ export type AcceptCommand = {
   expectedTotalPrice: number;
   /** Older clients reviewed only the duration stored on the request. */
   expectedDurationMinutes?: number;
+  expectedTicketsEnabled?: boolean;
   chefNotes?: string;
   emailGuest: boolean;
 };
@@ -66,6 +67,7 @@ const bodyOf = (command: AcceptCommand) => ({
   expectedRevision: command.expectedRevision,
   expectedTotalPrice: command.expectedTotalPrice,
   expectedDurationMinutes: command.expectedDurationMinutes,
+  expectedTicketsEnabled: command.expectedTicketsEnabled,
   chefNotes: command.chefNotes ?? null,
   emailGuest: command.emailGuest,
 });
@@ -79,7 +81,10 @@ async function eligibleInterval(container: Container, event: any, revision: stri
   if (!(total > 0)) refuse('This request has no total yet. Set the total before accepting it.');
   if (Math.round(total * 100) !== Math.round(command.expectedTotalPrice * 100))
     throw new MedusaError(MedusaError.Types.CONFLICT, EVENT_CHANGED);
-  if (ticketsEnabled(container) && ticketPrice(event.totalPrice, event.partySize).unit < 1)
+  // An older client cannot have reviewed a ticket. Check only NEW attempts: a retry replays the stored decision.
+  if ((command.expectedTicketsEnabled ?? false) !== ticketsEnabled(container))
+    throw new MedusaError(MedusaError.Types.CONFLICT, 'The ticket setting changed. Nothing was accepted. Close and reopen Accept to review the current setting.');
+  if (command.expectedTicketsEnabled && !ticketPrice(event.totalPrice, event.partySize))
     refuse('The total is less than one cent per guest, so tickets cannot be made for it. Change the total before accepting.');
   try {
     return await reviewedInterval(container, event, command.expectedDurationMinutes ?? event.estimatedDuration);
@@ -198,6 +203,7 @@ async function settleAttempt(container: Container, eventId: string, attemptId: s
     throw new MedusaError(MedusaError.Types.CONFLICT, BOOKING_CANCELLED);
   const owner = { id: attemptId, ownerId: eventId, attemptId };
   if (attempt.state === 'active') {
+    const input = typeof attempt.input === 'string' ? JSON.parse(attempt.input) : attempt.input;
     let productId: string | undefined;
     const event = await events(container).retrieveChefEvent(eventId);
     if (event.status === 'pending' && event.acceptanceToken === attemptId) {
@@ -238,10 +244,11 @@ async function settleAttempt(container: Container, eventId: string, attemptId: s
         throw new MedusaError(MedusaError.Types.CONFLICT, aborted ? message : EVENT_CHANGED);
       }
       // Outside the catch above: a ticket failure keeps the hold and the attempt, to be finished later.
-      if (ticketsEnabled(container) || (held && (await ticketStarted(container, eventId))))
+      // A setting change must neither introduce a ticket nor lose one the chef reviewed. An older attempt
+      // without a decision only has a ticket if its own draft was already started under this hold.
+      if (input.expectedTicketsEnabled === true || (input.expectedTicketsEnabled === undefined && held && (await ticketStarted(container, eventId))))
         productId = await ensureTicket(container, event, attemptId);
     }
-    const input = typeof attempt.input === 'string' ? JSON.parse(attempt.input) : attempt.input;
     await events(container).finishAcceptance({
       attemptId,
       eventId,
