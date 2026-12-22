@@ -189,6 +189,48 @@ Differences in what a save does:
 - No purchase link, deposit or deadline. The guest's notice says the chef will contact them about payment.
   Accepted events are read-only apart from cancellation of eligible, non-ticketed bookings.
 
+## Payments (provider only; nothing is for sale)
+
+`providers/stripe-connect` is a Medusa payment provider for Stripe Connect direct charges, with `lib/payments`. The app
+registers it and sets `projectConfig.chefPayments`; without that there is no provider. No page, checkout, ticket or email
+uses it yet. It has only run against a synthetic Stripe. It calls Stripe with `fetch`: no new dependency, table or migration.
+
+- **Stripe's record decides.** Every operation first reads the payment on the store's own connected account and requires
+  its store, account, session, amount, currency and fee to match the stored data. A missing field is a mismatch. The account
+  comes from settings, so no stored or sent data can choose another chef's, or the platform's.
+- **Money.** The currency sets the scale (a whole-dollar 145 is 14,500 cents). An unsupported currency or a part of a cent is
+  refused. The fee's basis is kept on the payment: an update keeps that rule, and a per-ticket fee with a new total needs the
+  ticket lines (`context.chef_lines`, which only server code can send).
+- **Lost answers.** An unanswered write is settled by reading the payment again, or fails saying that it is not known. It is
+  never repeated blindly. Creating accepts a stable `context.idempotency_key`. Keep and reuse the original
+  session if creation succeeded. A second create fails rather than moving a recorded payment to a new session.
+  Recovery only adopts an unpaid, unrecorded attempt for the same collection. The payment provider uses its
+  own module's public session and payment reads, including before dispatching a signed event. An external
+  session reference alone cannot authorize a capture. A refund must have a stable `idempotency_key`. Another refund is refused while Stripe has
+  one that is not recorded here.
+- **Price changes.** Before updating Stripe, save the exact old and requested price and fee per session in the
+  existing payment collection metadata. The same Stripe update sets a fresh reference. After a lost response
+  and read, an exact retry, signed event or operator reconciliation can restore the session using the pair.
+  Recovery checks the original store, account, collection, session, intent, currency and fee basis. It does not
+  post to Stripe. If already paid, the usual payment workflow records the payment. A missing receipt, mismatched
+  terms or ambiguous ownership still requires investigation. Never start a replacement charge to fix a mismatch.
+- **Separate facts.** Medusa marks a refund `succeeded` once the provider accepts it. Stripe's own status is in the payment's
+  `data.refunds`, and `checkPayments` reports authorized, captured, refunded, pending, failed and net amounts from Stripe.
+- **Events** come in only at Medusa's `/hooks/payment/stripe-connect_stripe-connect`. `guardPaymentEvent` checks the signature
+  over the raw bytes first, because that route queues anything and answers 200. An event is only a prompt to read the payment
+  now. `payment_intent.*` runs Medusa's own subscriber and workflow; refund events update refunds only.
+- **Reconciliation** (`checkPayments`) compares every payment with Stripe and, when asked, records what Stripe already did. It
+  never charges, captures or refunds. Its one write at Stripe cancels an unpaid payment that was never recorded here (so its
+  client secret was never given out). Medusa's outbox gives up after three tries, so an empty queue proves nothing.
+  Each provider intent is accounted for by its own ID. Conflicting session references stop automatic repair.
+- **Two calls recording one payment at once.** Medusa prevents this with a unique index that only its Postgres migration makes.
+  The SQLite port does not have it, so the provider lets one call through and `recorded_twice` reports any that exist.
+- **Not here:** partial capture (Medusa does not tell a provider the amount, so Admin's is refused), disputes, live keys.
+
+Changed from the template's provider, each with a test: a 5% fee that was 100 times too small on whole-dollar prices; an update
+that replaced a per-ticket fee with a percentage; refunds that always assumed US cents; a cancellation reported as done
+when the payment had succeeded; and unsigned events being accepted.
+
 ## Cancelling a confirmed booking
 
 Cancel Booking (`:id/cancel-booking`, `lib/event-cancellation.ts`) is for a settled, unpaid pilot booking: confirmed by
