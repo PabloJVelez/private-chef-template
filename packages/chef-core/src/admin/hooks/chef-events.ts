@@ -32,12 +32,29 @@ export const useAdminCreateChefEventMutation = () => {
  * A change to one pending request. Its answer is shown at once, and the event and every calendar range are read again
  * whatever the answer was: a change may have been saved even if its answer was lost or a conflict.
  */
-function useChangeChefEvent<Input, Output extends { chefEvent: AdminRevisedChefEventDTO }>(id: string, change: (input: Input) => Promise<Output>) {
+function useChangeChefEvent<Input, Output extends { chefEvent: AdminRevisedChefEventDTO }>(
+  id: string,
+  change: (input: Input) => Promise<Output>,
+  mode: 'standard' | 'booking-cancellation' = 'standard',
+) {
   const queryClient = useQueryClient()
   return useMutation({
+    // Never queue a cancellation for an automatic send on reconnect. Only the chef may retry it.
+    ...(mode === 'booking-cancellation' ? { networkMode: 'always' as const, retry: false } : {}),
     mutationFn: change,
     onSuccess: ({ chefEvent }) => queryClient.setQueryData([...QUERY_KEY, id], chefEvent),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
+    onSettled: async () => {
+      const refresh = queryClient.invalidateQueries({ queryKey: QUERY_KEY })
+      if (mode !== 'booking-cancellation') return refresh
+      // A lost POST reply and a stalled GET must not trap the chef in the modal. Let the read finish
+      // in the background, but surface an uncertain result and enable Close even when it has not.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([refresh, new Promise<void>((resolve) => { timer = setTimeout(resolve, 3000) })])
+      } finally {
+        clearTimeout(timer)
+      }
+    },
   })
 }
 
@@ -49,10 +66,10 @@ export const useAdminRejectChefEventMutation = (id: string) =>
   useChangeChefEvent(id, (data: { expectedRevision: string; rejectionReason: string; chefNotes?: string }) => sdk.admin.chefEvents.reject(id, data))
 
 export const useAdminCancelBookingMutation = (id: string) =>
-  useChangeChefEvent(id, (expectedRevision: string) => sdk.admin.chefEvents.cancelBooking(id, expectedRevision))
+  useChangeChefEvent(id, (expectedRevision: string) => sdk.admin.chefEvents.cancelBooking(id, expectedRevision), 'booking-cancellation')
 
 export const useAdminFinishCancellationMutation = (id: string) =>
-  useChangeChefEvent(id, () => sdk.admin.chefEvents.finishCancellation(id))
+  useChangeChefEvent(id, () => sdk.admin.chefEvents.finishCancellation(id), 'booking-cancellation')
 
 export const useAdminCancelChefEventMutation = (id: string) =>
   useChangeChefEvent(id, (expectedRevision: string) => sdk.admin.chefEvents.cancel(id, expectedRevision))

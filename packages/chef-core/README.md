@@ -251,8 +251,13 @@ verified, unsold ticket (anything else is refused until checkout exists). Pendin
 - **Withdrawn** means that same ticket, still a draft in no channel, with zero stock. The stock is written under the lock Medusa
   takes to reserve it, after looking for sales again, and read back before the time is released. The product, price and
   metadata stay as history. `ticketStatus` is `withdrawn`, `pending` or `unverified`; `timeReleased` says the other half.
-- **Lost reply.** Closing the dialog cannot undo a cancellation. Review the refreshed booking or use Retry
-  Cancellation to send the same command. Releasing this reservation does not guarantee current availability.
+- **Interrupted cancellation.** Both Finish Cancellation and repeating Cancel check for a deposit and paid extras again,
+  even without a ticket. Before releasing a pending reservation, a ticket must still be provably unsold, even at zero
+  stock. A new sale, hold, ambiguous payment or unreadable evidence stops recovery. Investigate rather than clearing
+  the reservation or reversing a payment. A completed retry does not decide again based on later sales.
+- **Lost reply.** Cancel and Finish have a 15-second request timeout. Admin waits up to three more seconds for the
+  refresh, which may continue in the background. It does not resubmit automatically. Closing cannot undo a cancellation.
+  Review the booking or explicitly retry. Releasing this reservation does not guarantee current availability.
 - **Release status.** For cancelled bookings, `releaseStatus` is `released` only after verifying the row, owner,
   attempt and released state, and the withdrawn ticket if there was one. A live match is `pending` (`releasePending`): Finish Cancellation or the original
   command can finish it. Missing or inconsistent records are `unverified`: do not guess which row to release.

@@ -213,8 +213,8 @@ export class AdminChefEventsResource {
     return response.chefEvent
   }
 
-  private change<T = unknown>(path: string, body: object) {
-    return this.client.fetch<{ chefEvent: AdminRevisedChefEventDTO } & T>(`/admin/chef-events/${path}`, { method: 'POST', body })
+  private change<T = unknown>(path: string, body: object, signal?: AbortSignal) {
+    return this.client.fetch<{ chefEvent: AdminRevisedChefEventDTO } & T>(`/admin/chef-events/${path}`, { method: 'POST', body, signal })
   }
 
   /** Change the details of a pending request: only the fields given */
@@ -229,12 +229,12 @@ export class AdminChefEventsResource {
 
   /** Cancel a confirmed booking and free its reserved time. The guest is not emailed. A repeat cannot apply twice */
   cancelBooking(id: string, expectedRevision: string) {
-    return this.change<{ replayed: boolean }>(`${id}/cancel-booking`, { expectedRevision })
+    return this.change<{ replayed: boolean }>(`${id}/cancel-booking`, { expectedRevision }, AbortSignal.timeout(15_000))
   }
 
   /** Release the time of a cancelled booking whose cancellation did not finish */
   finishCancellation(id: string) {
-    return this.change<{ replayed: boolean }>(`${id}/cancellation/finish`, {})
+    return this.change<{ replayed: boolean }>(`${id}/cancellation/finish`, {}, AbortSignal.timeout(15_000))
   }
 
   /** Cancel a pending request. The guest is not emailed */

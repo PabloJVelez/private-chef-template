@@ -96,21 +96,27 @@ export async function ticketWithdrawal(container: Container, event: AcceptedBook
 }
 
 /**
- * Takes the ticket's stock to zero and reads it back. Under the lock Medusa takes to reserve this stock item, so a
- * reservation is either seen here or finds nothing left. The caller holds the attempt's lock. True: it already was.
+ * Withdraw under the same stock lock Medusa uses for reservations. The caller holds the attempt lock.
+ * Zero stock proves withdrawal, not absence of a sale: check both again before releasing a pending time.
  */
-export async function withdrawTicket(container: Container, event: AcceptedBooking): Promise<boolean> {
-  const status = await ticketWithdrawal(container, event);
-  if (status === undefined || status === 'withdrawn') return true;
-  const found = status === 'pending' && (await readBookingTicket(container, event));
-  if (!found) throw conflict(`${TICKET_NOT_WITHDRAWN} The ticket could not be verified. Check it in Products.`);
-  const locking: ILockingModule = container.resolve(Modules.LOCKING);
-  await locking.execute([found.itemId], async () => {
-    const ticket = await readBookingTicket(container, event);
-    if (!ticket) throw conflict(`${TICKET_NOT_WITHDRAWN} The ticket could not be verified. Check it in Products.`);
-    await requireUnsold(container, ticket, TICKET_NOT_WITHDRAWN);
-    await container.resolve(Modules.INVENTORY).updateInventoryLevels([{ inventory_item_id: ticket.itemId, location_id: ticket.locationId, stocked_quantity: 0 }]);
-  });
-  if ((await ticketWithdrawal(container, event)) !== 'withdrawn') throw conflict(TICKET_NOT_WITHDRAWN);
-  return false;
+export async function withdrawTicket(container: Container, event: AcceptedBooking): Promise<void> {
+  const unverified = () => conflict(`${TICKET_NOT_WITHDRAWN} The ticket could not be verified. Check it in Products.`);
+  if (!event.productId) {
+    if (await ticketStarted(container, event.id)) throw unverified();
+    return;
+  }
+  let found = await readBookingTicket(container, event);
+  if (!found) throw unverified();
+  if (found.stocked !== 0) {
+    const locking: ILockingModule = container.resolve(Modules.LOCKING);
+    await locking.execute([found.itemId], async () => {
+      const ticket = await readBookingTicket(container, event);
+      if (!ticket) throw unverified();
+      await requireUnsold(container, ticket, TICKET_NOT_WITHDRAWN);
+      await container.resolve(Modules.INVENTORY).updateInventoryLevels([{ inventory_item_id: ticket.itemId, location_id: ticket.locationId, stocked_quantity: 0 }]);
+    });
+    found = await readBookingTicket(container, event);
+  }
+  if (!found || found.stocked !== 0 || found.reserved !== 0) throw conflict(TICKET_NOT_WITHDRAWN);
+  await requireUnsold(container, found, 'The booking is cancelled but its time is still reserved.');
 }

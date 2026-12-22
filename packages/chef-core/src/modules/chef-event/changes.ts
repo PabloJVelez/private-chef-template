@@ -66,6 +66,11 @@ export const FINISH_ACCEPTANCE_FIRST = 'This booking is still being accepted. Fi
  */
 export function cancellationRefusal(event: Row, ownTicket?: string): string | null {
   if (event.status !== 'confirmed') return 'Only a confirmed booking can be cancelled here. Use Cancel or Reject on a pending request.';
+  return cancellationSafetyRefusal(event, ownTicket);
+}
+
+/** Also applies to a cancelled booking whose stock or reservation still has to be released. */
+export function cancellationSafetyRefusal(event: Row, ownTicket?: string): string | null {
   if (!event.acceptanceExecution || !event.acceptedAt) return 'This booking has no acceptance record, so its reserved time cannot be verified. Nothing changed.';
   if (event.acceptanceToken) return FINISH_ACCEPTANCE_FIRST;
   if (event.depositPaid) return 'Deposit Paid is marked on this booking. Cancelling a paid booking is not supported yet. Nothing changed.';

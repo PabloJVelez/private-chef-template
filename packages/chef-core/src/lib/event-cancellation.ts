@@ -20,7 +20,7 @@
 import type { ILockingModule } from '@medusajs/framework/types';
 import { MedusaError, Modules } from '@medusajs/framework/utils';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
-import { cancellationRefusal, EVENT_CHANGED, FINISH_ACCEPTANCE_FIRST } from '../modules/chef-event/changes';
+import { cancellationRefusal, cancellationSafetyRefusal, EVENT_CHANGED, FINISH_ACCEPTANCE_FIRST } from '../modules/chef-event/changes';
 import type ChefEventModuleService from '../modules/chef-event/service';
 import { SCHEDULING_MODULE } from '../modules/scheduling';
 import type SchedulingModuleService from '../modules/scheduling/service';
@@ -76,18 +76,32 @@ export async function bookingReleaseStatus(container: Container, event: Booking 
   };
 }
 
-/** The ticket first, then the time. Returns true only if both were already done. */
-async function withdrawAndRelease(container: Container, event: Booking & { status: string }) {
-  const withdrawn = await withdrawTicket(container, event);
-  return (await releaseAndVerify(container, event)) && withdrawn;
+function requireSafeRecovery(event: Booking, timeHeld: boolean) {
+  const why = cancellationSafetyRefusal(event, event.productId ?? undefined);
+  if (why) throw new MedusaError(MedusaError.Types.CONFLICT, `${why} ${timeHeld ? 'Its time is still reserved.' : 'Check its ticket in Products.'}`);
 }
 
-/** Returns true only if this booking's release was already complete. */
-async function releaseAndVerify(container: Container, event: Booking & { status: string }) {
+/** The ticket first, then the time. Both retry commands enter here under the original attempt lock. */
+async function withdrawAndRelease(container: Container, event: Booking & { status: string }) {
   const id = event.acceptanceExecution;
   const status = await reservationStatus(container, event);
-  if (status === 'released') return true;
-  if (!id || status !== 'pending') throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
+  if (!id || !status || status === 'unverified') throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
+  if (status === 'released') {
+    // A completed retry is a read, not a new decision about payments made since then.
+    const ticket = await ticketWithdrawal(container, event);
+    if (!ticket || ticket === 'withdrawn') return true;
+  }
+
+  requireSafeRecovery(event, status === 'pending');
+  await withdrawTicket(container, event);
+  if (status === 'released') return false;
+
+  // Stock, payments and the booking are separate records. Check the booking again after the ticket reads,
+  // including for bookings without a ticket. Never switch owner, acceptance or product during recovery.
+  const { event: latest } = await events(container).readRevisedEvent(event.id);
+  if (latest.status !== 'cancelled' || latest.id !== event.id || latest.acceptanceExecution !== id || latest.productId !== event.productId)
+    throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
+  requireSafeRecovery(latest, true);
   await scheduling(container).release({ id, ownerId: event.id, attemptId: id });
   if ((await readState(container, event)) !== 'released') throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
   return false;
