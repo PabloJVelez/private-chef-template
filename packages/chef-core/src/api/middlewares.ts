@@ -24,12 +24,16 @@ export default defineMiddlewares({
   routes: [
     // Both directions of Medusa's product <-> channel relationship. A ticket stays protected when the setting is off.
     { matcher: '/admin/products/batch', methods: ['POST'], middlewares: [guardTicketProducts] },
-    { matcher: '/admin/products/:id', methods: ['POST'], middlewares: [guardTicketProducts] },
+    { matcher: '/admin/products/:id', methods: ['POST', 'DELETE'], middlewares: [guardTicketProducts] },
     { matcher: '/admin/sales-channels/:id/products', methods: ['POST'], middlewares: [guardTicketSalesChannel] },
     { matcher: '/admin/products/import/:transaction_id/confirm', methods: ['POST'], middlewares: [guardTicketImport] },
     { matcher: '/admin/products/imports/:transaction_id/confirm', methods: ['POST'], middlewares: [guardTicketImport] },
     { matcher: '/store/carts', methods: ['POST'], middlewares: [guardCartTickets] },
     { matcher: '/store/carts/:id/line-items', methods: ['POST'], middlewares: [guardCartTickets] },
+    // Admin's own ways to put a variant in an order
+    ...['draft-orders', 'draft-orders/:id/edit/items', 'order-edits/:id/items', 'claims/:id/outbound/items', 'exchanges/:id/outbound/items'].map((path) => (
+      { matcher: `/admin/${path}`, methods: ['POST' as const], middlewares: [guardCartTickets] }
+    )),
     { matcher: '/hooks/payment/:provider', methods: ['POST'], middlewares: [guardPaymentEvent] },
     { matcher: '/admin/payments/:id/capture', methods: ['POST'], middlewares: [guardPartialCapture] },
     {

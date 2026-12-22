@@ -28,15 +28,15 @@ export async function GET(req: MedusaRequest, res: MedusaResponse) {
     )).length > 0
   // Keep ordinary reads identical to the event returned by an edit or replay.
   const chefEvent = revisedEvent(found)
-  const releaseStatus = await bookingReleaseStatus(req.scope, event)
+  const release = await bookingReleaseStatus(req.scope, event)
   const ticket = await ticketSummary(req.scope, event)
   res.json({
     chefEvent: {
       ...chefEvent,
       ...(ticket ? { ticket } : {}),
       ...(reservationPending ? { reservationPending: true } : {}),
-      ...(releaseStatus ? { releaseStatus } : {}),
-      ...(releaseStatus === "pending" ? { releasePending: true } : {}),
+      ...release,
+      ...(release?.releaseStatus === "pending" ? { releasePending: true } : {}),
     },
   })
 }

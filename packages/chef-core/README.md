@@ -183,11 +183,12 @@ Differences in what a save does:
 - Under the owned hold, `lib/event-ticket.ts` creates a single digital draft. Linking it and showing it as ready
   both require its identity, owner, quantity, variant settings, stock, currency, price and rounding to match the
   booking, without a shipping profile or sales channel. A mismatch keeps the hold or booking and requires review.
-- `lib/ticket-catalog.ts` protects product updates, sales-channel additions and guest carts even after drafts are
+- `lib/ticket-catalog.ts` refuses ticket product updates and deletion, sales-channel additions, guest carts, and Admin
+  draft orders, order edits, claims and exchanges that add a ticket, even after drafts are
   switched off. Use the Admin routes instead of raw catalog/link workflows. CSV confirmations cannot identify
   the products affected, so use individual or batch edits instead in stores with ticket drafts.
 - No purchase link, deposit or deadline. The guest's notice says the chef will contact them about payment.
-  Accepted events are read-only apart from cancellation of eligible, non-ticketed bookings.
+  Accepted events are read-only apart from cancellation of eligible, unpaid bookings (below).
 
 ## Payments (provider only; nothing is for sale)
 
@@ -234,17 +235,31 @@ when the payment had succeeded; and unsigned events being accepted.
 ## Cancelling a confirmed booking
 
 Cancel Booking (`:id/cancel-booking`, `lib/event-cancellation.ts`) is for a settled, unpaid pilot booking: confirmed by
-an acceptance whose reservation is confirmed, with no deposit, product or event menu linked (those are refused until
-payments exist). Pending requests keep their own Cancel and Reject.
+an acceptance whose reservation is confirmed, with no deposit, paid charge or event menu, and no product other than its own
+verified, unsold ticket (anything else is refused until checkout exists). Pending requests keep their own Cancel and Reject.
 
 - **What it does.** Under the acceptance's lock, the event becomes `cancelled` (keeping its time, duration, price and
-  acceptance), then its own reservation (the acceptance's id, owner and attempt) is released and read back. Nothing is
+  acceptance), its ticket, if it has one, is withdrawn, then its own reservation (the acceptance's id, owner and attempt) is released and read back. Nothing is
   released by time range, and the event's status is never taken as proof of the release. No email is sent; the dialog
   tells the chef to contact the guest.
-- **Lost reply.** Closing the dialog cannot undo a cancellation. Review the refreshed booking or use Retry
-  Cancellation to send the same command. Releasing this reservation does not guarantee current availability.
+- **Its ticket** (`lib/ticket-withdrawal.ts`). The ticket decides, not the current setting. Before any write it must match
+  the booking in every record (tenant, event, attempt, product, variant, stock item, price), be a full-stock draft, and be
+  provably unsold: no order or cart line, no stock reservation, and no payment that cannot be attributed to some other cart
+  or order. Nothing links a payment to a booking yet, so one stray open or captured payment stops every ticketed
+  cancellation until it is settled or attributed. Checkout has to add that link. Unreadable records refuse too. No
+  payment provider is called and no money moves.
+- **Withdrawn** means that same ticket, still a draft in no channel, with zero stock. The stock is written under the lock Medusa
+  takes to reserve it, after looking for sales again, and read back before the time is released. The product, price and
+  metadata stay as history. `ticketStatus` is `withdrawn`, `pending` or `unverified`; `timeReleased` says the other half.
+- **Interrupted cancellation.** Both Finish Cancellation and repeating Cancel check for a deposit and paid extras again,
+  even without a ticket. Before releasing a pending reservation, a ticket must still be provably unsold, even at zero
+  stock. A new sale, hold, ambiguous payment or unreadable evidence stops recovery. Investigate rather than clearing
+  the reservation or reversing a payment. A completed retry does not decide again based on later sales.
+- **Lost reply.** Cancel and Finish have a 15-second request timeout. Admin waits up to three more seconds for the
+  refresh, which may continue in the background. It does not resubmit automatically. Closing cannot undo a cancellation.
+  Review the booking or explicitly retry. Releasing this reservation does not guarantee current availability.
 - **Release status.** For cancelled bookings, `releaseStatus` is `released` only after verifying the row, owner,
-  attempt and released state. A live match is `pending` (`releasePending`): Finish Cancellation or the original
+  attempt and released state, and the withdrawn ticket if there was one. A live match is `pending` (`releasePending`): Finish Cancellation or the original
   command can finish it. Missing or inconsistent records are `unverified`: do not guess which row to release.
   Both pending and unverified releases block rollback (`cancelledNotReleased`). Storage errors also block it.
 - **Late actions.** Finish Acceptance and a repeated Accept on a cancelled booking are refused and never hold or

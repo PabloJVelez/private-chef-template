@@ -8,7 +8,7 @@ import { Modules } from '@medusajs/framework/utils';
 // These can otherwise bypass the validated Admin routes through workflows-executions/:workflow_id/run.
 export const TICKET_CATALOG_WORKFLOWS = [
   'update-products', 'batch-products', 'link-products-to-sales-channel', 'import-products', 'import-products-as-chunks',
-  'create-link', 'update-link', 'batch-links',
+  'create-link', 'update-link', 'batch-links', 'delete-products',
 ];
 
 const isTicket = (p: any) => p?.external_id?.startsWith('ticket-accept_') ||
@@ -22,13 +22,14 @@ async function containsTicket(req: MedusaRequest, ids: unknown[]) {
 }
 
 function refuse(res: MedusaResponse) {
-  res.status(403).json({ type: 'not_allowed', message: 'Booking tickets cannot be published, assigned to sales channels or sold yet.' });
+  res.status(403).json({ type: 'not_allowed', message: 'Booking tickets cannot be published, deleted, assigned to sales channels or sold.' });
 }
 
 export async function guardTicketProducts(req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) {
   // Batch and single edits must both protect the identity fields as well as status.
-  const body = req.body as { update?: { id: string }[] };
-  const ids = Array.isArray(body?.update) ? body.update.map((p) => p?.id) : [req.params.id];
+  // Deleting one would leave a booking that can never prove its ticket withdrawn.
+  const body = req.body as { update?: { id: string }[]; delete?: string[] } | undefined;
+  const ids = [req.params.id, ...(Array.isArray(body?.update) ? body.update.map((p) => p?.id) : []), ...(Array.isArray(body?.delete) ? body.delete : [])];
   if (await containsTicket(req, ids)) return refuse(res);
   next();
 }

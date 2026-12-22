@@ -61,14 +61,22 @@ export const FINISH_ACCEPTANCE_FIRST = 'This booking is still being accepted. Fi
 
 /**
  * Why a booking cannot be cancelled here, or null when it can (Phase 4.5): only a confirmed, fully accepted booking
- * with nothing paid or linked. Paid bookings, tickets, products and event menus belong to the payments work.
+ * with nothing paid or linked. `ownTicket` is the product the caller verified as this booking's own unsold ticket
+ * (lib/ticket-withdrawal.ts): any other product, and an event menu, is still refused.
  */
-export function cancellationRefusal(event: Row): string | null {
+export function cancellationRefusal(event: Row, ownTicket?: string): string | null {
   if (event.status !== 'confirmed') return 'Only a confirmed booking can be cancelled here. Use Cancel or Reject on a pending request.';
+  return cancellationSafetyRefusal(event, ownTicket);
+}
+
+/** Also applies to a cancelled booking whose stock or reservation still has to be released. */
+export function cancellationSafetyRefusal(event: Row, ownTicket?: string): string | null {
   if (!event.acceptanceExecution || !event.acceptedAt) return 'This booking has no acceptance record, so its reserved time cannot be verified. Nothing changed.';
   if (event.acceptanceToken) return FINISH_ACCEPTANCE_FIRST;
   if (event.depositPaid) return 'Deposit Paid is marked on this booking. Cancelling a paid booking is not supported yet. Nothing changed.';
-  if (event.productId || event.eventMenuId) return 'This booking has a ticket, product or event menu linked. Cancelling it is not supported yet. Nothing changed.';
+  if (Array.isArray(event.additionalCharges) && event.additionalCharges.some((c: any) => c?.status === 'paid' || c?.paid_order_id))
+    return 'An additional charge on this booking is paid. Cancelling a paid booking is not supported yet. Nothing changed.';
+  if ((event.productId && event.productId !== ownTicket) || event.eventMenuId) return 'This booking has a ticket, product or event menu linked. Cancelling it is not supported yet. Nothing changed.';
   if (!event.occupiedStart || !event.occupiedEnd) return 'This booking has no reserved time recorded, so it cannot be verified. Nothing changed.';
   return null;
 }

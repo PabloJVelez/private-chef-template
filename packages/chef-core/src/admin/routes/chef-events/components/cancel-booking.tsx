@@ -10,7 +10,8 @@ const zoned = (iso: string | Date, timeZone?: string) =>
 export const cancelBookingBlocked = (event: AdminRevisedChefEventDTO): string | null =>
   event.reservationPending ? "Finish Acceptance first."
   : event.depositPaid ? "Deposit Paid is marked: cancelling a paid booking is not supported yet."
-  : event.productId || event.eventMenuId ? "A ticket, product or event menu is linked: cancelling it is not supported yet."
+  : event.eventMenuId ? "An event menu is linked: cancelling it is not supported yet."
+  : event.productId && event.ticket?.state !== "ready" ? "The linked ticket or product could not be verified: cancelling it is not supported yet."
   : null
 
 /**
@@ -25,12 +26,13 @@ export const CancelBookingModal = ({ chefEvent, onClose }: { chefEvent: AdminRev
   const cancelled = chefEvent.status === "cancelled"
   const stale = chefEvent.revision !== expectedRevision && !cancel.isPending && !problem
   const reviewOnly = cancelled || stale
+  const ticketed = chefEvent.ticket?.state === "ready" ? chefEvent.ticket : null
 
   const submit = async () => {
     setProblem(undefined)
     try {
       await cancel.mutateAsync(expectedRevision)
-      toast.success("Booking Cancelled", { description: "Reservation released. Contact the guest yourself. No cancellation email was sent.", duration: 6000 })
+      toast.success("Booking Cancelled", { description: `${ticketed ? "Ticket withdrawn and reservation released." : "Reservation released."} Contact the guest yourself. No cancellation email was sent.`, duration: 6000 })
       onClose()
     } catch (error) {
       const refusal = refusalOf(error)
@@ -59,8 +61,14 @@ export const CancelBookingModal = ({ chefEvent, onClose }: { chefEvent: AdminRev
                   {occupiedStart && occupiedEnd ? <> (<strong>{zoned(occupiedStart, timeZone)}</strong> to <strong>{zoned(occupiedEnd, timeZone)}</strong>, {timeZone})</> : null}.
                   This cannot be undone. Check availability before booking another event.
                 </p>
+                {ticketed && (
+                  <p>
+                    Its {ticketed.quantity} unsold {ticketed.quantity === 1 ? "ticket is" : "tickets are"} withdrawn first: the stock goes to zero and they can never be sold.
+                    If anything was sold, reserved or paid, or that cannot be checked, the booking is not cancelled.
+                  </p>
+                )}
                 <p><strong>The guest is not emailed.</strong> Contact <strong className="break-all">{guest}</strong> yourself to let them know.</p>
-                <p className="text-ui-fg-subtle text-sm">The record is kept as cancelled, with its time, duration and price. No payment or refund is involved.</p>
+                <p className="text-ui-fg-subtle text-sm">The record is kept as cancelled, with its time, duration and price{ticketed ? ", and the ticket stays in Products as a draft" : ""}. No payment or refund is involved.</p>
               </>
             )}
             {!reviewOnly && problem && <p role="alert" className="text-ui-fg-error text-sm">{problem.message}</p>}
@@ -91,21 +99,28 @@ export const CancelledBooking = ({ chefEvent }: { chefEvent: AdminRevisedChefEve
   if (chefEvent.releaseStatus === "released")
     return (
       <div className="rounded-md border border-ui-border-base bg-ui-bg-subtle px-4 py-3">
-        <Text size="small">This booking was cancelled. Its reservation ({range}) was released. Check current availability before rebooking.</Text>
+        <Text size="small">This booking was cancelled. Its reservation ({range}) was released{chefEvent.ticketStatus === "withdrawn" ? " and its unsold ticket was withdrawn" : ""}. Check current availability before rebooking.</Text>
       </div>
     )
   if (chefEvent.releaseStatus !== "pending")
     return (
       <div role="alert" className="rounded-md border border-ui-tag-orange-border bg-ui-tag-orange-bg px-4 py-3">
-        <Text size="small" weight="plus">This booking was cancelled, but the reservation release could not be verified.</Text>
-        <Text size="small">Contact support before rebooking. Do not assume this time is available.</Text>
+        <Text size="small" weight="plus">
+          This booking was cancelled, but {chefEvent.ticketStatus === "unverified" ? "its ticket" : "the reservation release"} could not be verified.
+        </Text>
+        <Text size="small">
+          {chefEvent.ticketStatus === "unverified" && chefEvent.timeReleased
+            ? "Its time was released. The ticket may have been changed or deleted in Products. Contact support."
+            : "Contact support before rebooking. Do not assume this time is available."}
+        </Text>
       </div>
     )
+  const ticketPending = chefEvent.ticketStatus === "pending"
   const run = async () => {
     setProblem(undefined)
     try {
       await finish.mutateAsync(undefined)
-      toast.success("Cancellation Finished", { description: "Reservation released. No cancellation email was sent.", duration: 6000 })
+      toast.success("Cancellation Finished", { description: `${ticketPending ? "Ticket withdrawn and reservation released." : "Reservation released."} No cancellation email was sent.`, duration: 6000 })
     } catch (error) {
       setProblem(refusalOf(error)?.message ?? "The answer was lost. Finish it again: it cannot apply twice.")
     }
@@ -113,8 +128,10 @@ export const CancelledBooking = ({ chefEvent }: { chefEvent: AdminRevisedChefEve
   return (
     <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-ui-tag-orange-border bg-ui-tag-orange-bg px-4 py-3">
       <div className="space-y-1">
-        <Text size="small" weight="plus">This booking is cancelled, but its time ({range}) is still blocked.</Text>
-        <Text size="small">Finish the cancellation to release this reservation. No cancellation email will be sent.</Text>
+        <Text size="small" weight="plus">
+          This booking is cancelled, but {chefEvent.timeReleased ? "its ticket has stock again" : ticketPending ? `its ticket is not withdrawn and its time (${range}) is still blocked` : `its time (${range}) is still blocked`}.
+        </Text>
+        <Text size="small">Finish the cancellation to {chefEvent.timeReleased ? "withdraw the ticket" : ticketPending ? "withdraw the ticket and release this reservation" : "release this reservation"}. No cancellation email will be sent.</Text>
         {problem && <Text size="small" className="text-ui-fg-error" role="alert">{problem}</Text>}
       </div>
       <Button size="small" onClick={run} isLoading={finish.isPending}>Finish Cancellation</Button>

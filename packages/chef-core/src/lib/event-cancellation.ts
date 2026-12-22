@@ -3,14 +3,16 @@
  * general update, then released the event's reservations in a later step: a stop between the two left a cancelled
  * event whose time stayed blocked, and a repeat answered as if it had worked.
  *
- * Here, two steps, each one transaction of its own module, and success only once the second is seen:
- * 1. `cancelBooking` (chef-event) marks the booking cancelled, if it is a settled, unpaid booking.
- * 2. The scheduling module releases its reservation, chosen by exact identity: id and attempt = the booking's
+ * Here, up to three steps, each one transaction of its own module, and success only once the last is seen:
+ * 1. `cancelBooking` (chef-event) marks the booking cancelled, if it is a settled, unpaid booking whose only linked
+ *    product, if any, is its own verified, unsold ticket.
+ * 2. That ticket is withdrawn and read back (ticket-withdrawal.ts). The ticket decides, not the current setting.
+ * 3. The scheduling module releases its reservation, chosen by exact identity: id and attempt = the booking's
  *    acceptance, owner = the booking. Never by time slot: a later booking at the same time is another owner and attempt.
  * Then the reservation is read again and must be `released`.
  *
- * A stop between the steps leaves a cancelled booking whose reservation is still live (`releasePending`): Admin offers
- * Finish Cancellation, the same Cancel repeated does the release too, and the operator rollback check refuses. Release
+ * A stop between the steps leaves a cancelled booking with its ticket or its time still live (`releasePending`): Admin
+ * offers Finish Cancellation, the same Cancel repeated does the rest too, and the operator rollback check refuses. Release
  * is never inferred from the status. A reservation that is missing, owned by someone else or unreadable is not proof of
  * anything, so it fails closed. Acceptance of the same booking (Finish Acceptance, a repeated Accept) takes the same
  * per-attempt lock and refuses a cancelled booking.
@@ -18,15 +20,18 @@
 import type { ILockingModule } from '@medusajs/framework/types';
 import { MedusaError, Modules } from '@medusajs/framework/utils';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
-import { cancellationRefusal, FINISH_ACCEPTANCE_FIRST } from '../modules/chef-event/changes';
+import { cancellationRefusal, cancellationSafetyRefusal, EVENT_CHANGED, FINISH_ACCEPTANCE_FIRST } from '../modules/chef-event/changes';
 import type ChefEventModuleService from '../modules/chef-event/service';
 import { SCHEDULING_MODULE } from '../modules/scheduling';
 import type SchedulingModuleService from '../modules/scheduling/service';
 
+import type { AcceptedBooking } from './event-ticket';
+import { requireCancellableTicket, ticketWithdrawal, withdrawTicket } from './ticket-withdrawal';
+
 type Container = { resolve<T = any>(key: string): T };
 const events = (c: Container) => c.resolve<ChefEventModuleService>(CHEF_EVENT_MODULE);
 const scheduling = (c: Container) => c.resolve<SchedulingModuleService>(SCHEDULING_MODULE);
-type Booking = { id: string; acceptanceExecution?: string | null; acceptedAt?: Date | string | null };
+type Booking = AcceptedBooking & { acceptedAt?: Date | string | null };
 type Reservation = { id: string; owner_id: string; attempt_id: string; state: string };
 
 export const RELEASE_UNVERIFIED =
@@ -49,8 +54,8 @@ async function readState(container: Container, event: Booking) {
   return ownedState(event, row);
 }
 
-/** A cancelled pending request was never booked. Only a verified live reservation can be finished. */
-export async function bookingReleaseStatus(container: Container, event: Booking & { status: string }) {
+/** Its reservation alone. A cancelled pending request was never booked. Only a verified live reservation can be finished. */
+async function reservationStatus(container: Container, event: Booking & { status: string }) {
   if (event.status !== 'cancelled' || (!event.acceptanceExecution && !event.acceptedAt)) return undefined;
   if (!event.acceptedAt) return 'unverified';
   const state = await readState(container, event);
@@ -58,12 +63,45 @@ export async function bookingReleaseStatus(container: Container, event: Booking 
   return state === 'held' || state === 'confirmed' ? 'pending' : 'unverified';
 }
 
-/** Returns true only if this booking's release was already complete. */
-async function releaseAndVerify(container: Container, event: Booking & { status: string }) {
+/** For Admin: `released` only when the time is released and the ticket, if there was one, is withdrawn. */
+export async function bookingReleaseStatus(container: Container, event: Booking & { status: string }) {
+  const releaseStatus = await reservationStatus(container, event);
+  if (!releaseStatus) return undefined;
+  const ticketStatus = await ticketWithdrawal(container, event);
+  const states = [releaseStatus, ticketStatus];
+  return {
+    releaseStatus: states.includes('unverified') ? 'unverified' as const : states.includes('pending') ? 'pending' as const : 'released' as const,
+    timeReleased: releaseStatus === 'released',
+    ...(ticketStatus ? { ticketStatus } : {}),
+  };
+}
+
+function requireSafeRecovery(event: Booking, timeHeld: boolean) {
+  const why = cancellationSafetyRefusal(event, event.productId ?? undefined);
+  if (why) throw new MedusaError(MedusaError.Types.CONFLICT, `${why} ${timeHeld ? 'Its time is still reserved.' : 'Check its ticket in Products.'}`);
+}
+
+/** The ticket first, then the time. Both retry commands enter here under the original attempt lock. */
+async function withdrawAndRelease(container: Container, event: Booking & { status: string }) {
   const id = event.acceptanceExecution;
-  const status = await bookingReleaseStatus(container, event);
-  if (status === 'released') return true;
-  if (!id || status !== 'pending') throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
+  const status = await reservationStatus(container, event);
+  if (!id || !status || status === 'unverified') throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
+  if (status === 'released') {
+    // A completed retry is a read, not a new decision about payments made since then.
+    const ticket = await ticketWithdrawal(container, event);
+    if (!ticket || ticket === 'withdrawn') return true;
+  }
+
+  requireSafeRecovery(event, status === 'pending');
+  await withdrawTicket(container, event);
+  if (status === 'released') return false;
+
+  // Stock, payments and the booking are separate records. Check the booking again after the ticket reads,
+  // including for bookings without a ticket. Never switch owner, acceptance or product during recovery.
+  const { event: latest } = await events(container).readRevisedEvent(event.id);
+  if (latest.status !== 'cancelled' || latest.id !== event.id || latest.acceptanceExecution !== id || latest.productId !== event.productId)
+    throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
+  requireSafeRecovery(latest, true);
   await scheduling(container).release({ id, ownerId: event.id, attemptId: id });
   if ((await readState(container, event)) !== 'released') throw new MedusaError(MedusaError.Types.CONFLICT, RELEASE_UNVERIFIED);
   return false;
@@ -76,20 +114,25 @@ export async function cancelBooking(container: Container, input: { eventId: stri
   }
   const locking: ILockingModule = container.resolve(Modules.LOCKING);
   return locking.execute(attemptLock(event.acceptanceExecution), async () => {
-    const { event: current } = await events(container).readRevisedEvent(input.eventId);
+    const { event: current, revision } = await events(container).readRevisedEvent(input.eventId);
+    let ownTicket: string | undefined;
     if (current.status !== 'cancelled') {
       // Before writing anything: the booking's own reservation must be there, confirmed (acceptance finished).
       const state = await readState(container, current);
       if (state === 'held') throw new MedusaError(MedusaError.Types.NOT_ALLOWED, FINISH_ACCEPTANCE_FIRST);
       if (state !== 'confirmed') throw new MedusaError(MedusaError.Types.NOT_ALLOWED, UNKNOWN_RESERVATION);
+      if (revision !== input.expectedRevision) throw new MedusaError(MedusaError.Types.CONFLICT, EVENT_CHANGED);
+      const why = cancellationRefusal(current, current.productId);
+      if (why) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, why);
+      ownTicket = await requireCancellableTicket(container, current);
     }
-    const result = await events(container).cancelBooking({ id: input.eventId, expectedRevision: input.expectedRevision });
-    await releaseAndVerify(container, result.event);
+    const result = await events(container).cancelBooking({ id: input.eventId, expectedRevision: input.expectedRevision, ownTicket });
+    await withdrawAndRelease(container, result.event);
     return result;
   });
 }
 
-/** Finishes a cancellation that stopped before its time was released (or answers that it is done). */
+/** Finishes a cancellation that stopped before its ticket was withdrawn or its time released (or answers that it is done). */
 export async function finishCancellation(container: Container, eventId: string) {
   const { event } = await events(container).readRevisedEvent(eventId);
   if (event.status !== 'cancelled' || !event.acceptanceExecution || !event.acceptedAt)
@@ -97,13 +140,13 @@ export async function finishCancellation(container: Container, eventId: string) 
   const locking: ILockingModule = container.resolve(Modules.LOCKING);
   return locking.execute(attemptLock(event.acceptanceExecution), async () => {
     const found = await events(container).readRevisedEvent(eventId);
-    const replayed = await releaseAndVerify(container, found.event);
+    const replayed = await withdrawAndRelease(container, found.event);
     return { ...found, replayed };
   });
 }
 
 /**
- * Count unresolved cancellations before downgrade. No row is not proof of release. Read cancelled requests
+ * Count unresolved cancellations before downgrade: a ticket not withdrawn counts like a time not released. No row is not proof of release. Read cancelled requests
  * in pages so a missing attempt pointer on a previously accepted booking cannot hide it from the check.
  */
 export async function pendingReleaseCount(container: Container): Promise<number> {
@@ -112,7 +155,7 @@ export async function pendingReleaseCount(container: Container): Promise<number>
   for (let skip = 0; ; skip += page) {
     const rows = await events(container).listChefEvents(
       { status: 'cancelled' },
-      { select: ['id', 'acceptanceExecution', 'acceptedAt'], order: { id: 'ASC' }, skip, take: page },
+      { select: ['id', 'acceptanceExecution', 'acceptedAt', 'productId', 'partySize', 'totalPrice'], order: { id: 'ASC' }, skip, take: page },
     );
     const ids = rows.flatMap((event) => event.acceptanceExecution ? [event.acceptanceExecution] : []);
     const reservations = ids.length ? await scheduling(container).listReservations(
@@ -124,6 +167,7 @@ export async function pendingReleaseCount(container: Container): Promise<number>
       if (!event.acceptanceExecution && !event.acceptedAt) continue; // pending Cancel or Reject
       const row = event.acceptanceExecution ? byId.get(event.acceptanceExecution) : undefined;
       if (!event.acceptedAt || ownedState(event, row) !== 'released') count++;
+      else if (![undefined, 'withdrawn'].includes(await ticketWithdrawal(container, event))) count++;
     }
     if (rows.length < page) return count;
   }

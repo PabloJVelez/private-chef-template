@@ -321,14 +321,14 @@ class ChefEventModuleService extends MedusaService({
    */
   @InjectTransactionManager()
   async cancelBooking(
-    input: { id: string; expectedRevision: string },
+    input: { id: string; expectedRevision: string; ownTicket?: string },
     @MedusaContext() context: Context<EntityManager> = {},
   ): Promise<{ event: any; revision: string; replayed: boolean }> {
     const before = await this.readRevisedEvent(input.id, context);
     const { event } = before;
     if (event.status === 'cancelled' && event.acceptanceExecution && event.acceptedAt) return { ...before, replayed: true };
     if (before.revision !== input.expectedRevision) throw new MedusaError(MedusaError.Types.CONFLICT, EVENT_CHANGED);
-    const why = cancellationRefusal(event);
+    const why = cancellationRefusal(event, input.ownTicket);
     if (why) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, why);
     const [attempt] = await this.listAcceptanceAttempts({ id: event.acceptanceExecution, event_id: input.id }, { take: 1 }, context);
     if (attempt?.state !== 'finalized') throw new MedusaError(MedusaError.Types.NOT_ALLOWED, FINISH_ACCEPTANCE_FIRST);
