@@ -10,7 +10,7 @@ import { processPaymentWorkflowId } from '@medusajs/medusa/core-flows';
 import { MathBN, Modules, PaymentActions } from '@medusajs/framework/utils';
 import { PROVIDER_ID, paymentSettings, type ChefPaymentSettings, type Container } from './config';
 import { fromMinor, toMinor } from './money';
-import { assertOwned, EXTERNAL_REFUND, isLiveRefund, refundRecord, type PaymentData } from './record';
+import { assertOwned, assertSession, EXTERNAL_REFUND, isLiveRefund, refundRecord, type PaymentData } from './record';
 import { Refused, StripeApi, type Intent, type StripeRefund } from './stripe-api';
 
 /** Longer than the provider's own calls can take: after this, a session without a Stripe record is not still starting. */
@@ -101,8 +101,8 @@ async function inspect(container: Container, settings: ChefPaymentSettings, api:
   report.funds = fundsOf(pi, refunds);
   if (!data?.id) return { ...report, state: pi.status, problems: pi.status === 'canceled' ? [] : ['not_recorded'] };
   try {
-    assertOwned(settings, pi, data);
-    if (data.session_id !== session.id || toMinor(session.amount, session.currency_code) !== pi.amount || session.currency_code !== pi.currency) throw new Error();
+    assertSession(settings, pi, session);
+    if (payment) assertOwned(settings, pi, data);
   } catch {
     return { ...report, state: pi.status, problems: ['mismatch'] };
   }
@@ -165,10 +165,23 @@ export async function checkPayments(container: Container, apply = false): Promis
   }
   const api = new StripeApi(settings);
   const intents = await api.intents();
+  // An intent ID can be accounted for only by that intent. Multiple provider records
+  // naming the same session are not interchangeable and must not trigger automatic writes.
+  const sessionIds = new Set(sessions.map((s) => s.id));
+  const references = new Map<string, number>();
+  for (const pi of intents) {
+    const id = pi.metadata.session_id;
+    references.set(id, (references.get(id) ?? 0) + 1);
+  }
   const reports: PaymentReport[] = [];
   const add = ({ pi: _, ...report }: PaymentReport & { pi?: Intent }) => reports.push(report);
   for (const session of sessions) {
     const report = await inspect(container, settings, api, session, intents);
+    if ((references.get(session.id) ?? 0) > 1) {
+      if (!report.problems.includes('mismatch')) report.problems.push('mismatch');
+      add(report);
+      continue;
+    }
     if (!apply || !report.problems.length) {
       add(report);
       continue;
@@ -183,12 +196,21 @@ export async function checkPayments(container: Container, apply = false): Promis
     add(await inspect(container, settings, api, again, pi ? [pi] : []));
   }
   // Money at Stripe with no session left here to explain it
-  const claimed = new Set([...sessions.map((s) => s.id), ...reports.map((r) => r.intent)]);
+  const claimed = new Set(reports.map((r) => r.intent));
   for (const pi of intents) {
-    if (claimed.has(pi.id) || claimed.has(pi.metadata.session_id)) continue;
+    if (claimed.has(pi.id)) continue;
+    const id = pi.metadata.session_id;
+    const mismatch = sessionIds.has(id) || (references.get(id) ?? 0) > 1;
     const money = ['succeeded', 'requires_capture', 'processing'].includes(pi.status);
-    if (!money && apply && pi.status !== 'canceled') await api.cancel(pi.id).catch(() => undefined);
-    if (money) reports.push({ session: null, payment: null, intent: pi.id, state: pi.status, problems: ['no_session'], funds: fundsOf(pi, pi.status === 'succeeded' ? await api.refunds(pi.id) : []) });
+    if (mismatch || money) {
+      reports.push({
+        session: null, payment: null, intent: pi.id, state: pi.status,
+        problems: [mismatch ? 'mismatch' : 'no_session'],
+        funds: fundsOf(pi, pi.status === 'succeeded' ? await api.refunds(pi.id) : []),
+      });
+    } else if (apply && UNPAID.includes(pi.status)) {
+      await api.cancel(pi.id).catch(() => undefined);
+    }
   }
   return { unresolved: reports.filter((r) => r.problems.length).length, payments: reports };
 }

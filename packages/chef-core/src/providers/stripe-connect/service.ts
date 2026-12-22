@@ -10,11 +10,11 @@ import { AbstractPaymentProvider, MedusaError, PaymentActions, PaymentSessionSta
 import type {
   AuthorizePaymentInput, AuthorizePaymentOutput, CancelPaymentInput, CancelPaymentOutput, CapturePaymentInput, CapturePaymentOutput,
   DeletePaymentInput, DeletePaymentOutput, GetPaymentStatusInput, GetPaymentStatusOutput, InitiatePaymentInput, InitiatePaymentOutput,
-  ProviderWebhookPayload, RefundPaymentInput, RefundPaymentOutput, RetrievePaymentInput, RetrievePaymentOutput, UpdatePaymentInput,
+  IPaymentModuleService, ProviderWebhookPayload, RefundPaymentInput, RefundPaymentOutput, RetrievePaymentInput, RetrievePaymentOutput, UpdatePaymentInput,
   UpdatePaymentOutput, WebhookActionResult,
 } from '@medusajs/framework/types';
-import { PROVIDER_IDENTIFIER, type ChefPaymentSettings } from '../../lib/payments/config';
-import { assertOwned, EXTERNAL_REFUND, isLiveRefund, refundRecord, snapshot, type PaymentData, type RefundRecord } from '../../lib/payments/record';
+import { PROVIDER_ID, PROVIDER_IDENTIFIER, type ChefPaymentSettings } from '../../lib/payments/config';
+import { assertOwned, assertSession, EXTERNAL_REFUND, isLiveRefund, refundRecord, snapshot, type PaymentData, type RefundRecord } from '../../lib/payments/record';
 import { feeAfterUpdate, feeFor, fromMinor, toMinor, type SaleLines } from '../../lib/payments/money';
 import { parseEvent, rawBytes, validSignature } from '../../lib/payments/signature';
 import { Refused, StripeApi, UnknownOutcome, type Intent, type StripeRefund } from '../../lib/payments/stripe-api';
@@ -45,6 +45,8 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
   static identifier = PROVIDER_IDENTIFIER;
   private readonly settings: ChefPaymentSettings;
   private readonly stripe: StripeApi;
+  // Resolve lazily from this provider's own payment module, never from another tenant or a global container.
+  private readonly payments: () => Pick<IPaymentModuleService, 'listPaymentSessions' | 'listPayments'>;
   /** One write at a time per operation or payment in this store: its Worker object is the only writer. */
   private readonly running = new Set<string>();
   /**
@@ -58,6 +60,7 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
     super(cradle, options);
     this.settings = options;
     this.stripe = new StripeApi(options);
+    this.payments = () => cradle.paymentModuleService as IPaymentModuleService;
   }
 
   static validateOptions(options: Record<string, unknown>) {
@@ -89,6 +92,30 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
     }
   }
 
+  private async session(id: string) {
+    const [session] = await this.payments().listPaymentSessions({ id }, { take: 1 });
+    return session;
+  }
+
+  /** A lost create can leave no session, or an empty shell if workerd stopped before saving the result. */
+  private async recoverCreate(pi: Intent, sessionId: string, collection: string): Promise<Intent> {
+    const oldId = pi.metadata.session_id;
+    if (!oldId || pi.livemode !== false || pi.metadata.chef_store !== this.settings.store ||
+        pi.metadata.chef_collection !== collection || pi.status !== 'requires_payment_method' ||
+        pi.amount_received !== 0 || pi.amount_capturable !== 0) {
+      throw conflict('This payment already belongs to another session or cannot be safely resumed.');
+    }
+    const previous = await this.session(oldId);
+    const unfinished = !previous || (
+      previous.payment_collection_id === collection && previous.provider_id === PROVIDER_ID &&
+      !previous.data?.id && !previous.authorized_at && previous.status === PaymentSessionStatus.PENDING
+    );
+    if (!unfinished || (await this.payments().listPayments({ payment_session_id: oldId }, { take: 1 })).length) {
+      throw conflict('This payment already belongs to another session. Use the original session.');
+    }
+    return this.stripe.update(pi.id, { metadata: { session_id: sessionId } });
+  }
+
   async initiatePayment(input: InitiatePaymentInput): Promise<InitiatePaymentOutput> {
     const currency = String(input.currency_code).toLowerCase();
     const amount = toMinor(input.amount, currency);
@@ -98,17 +125,24 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
     const { fee, basis } = feeFor(this.settings.fee, amount, currency, context.chef_lines);
     // Without a caller's key Medusa sends the new session's ID, which cannot have been used before
     const operation = context.idempotency_key || sessionId;
-    const find = async () => (await this.stripe.intents()).find((pi) => pi.metadata.chef_operation === operation);
+    const find = async () => {
+      const matches = (await this.stripe.intents()).filter((pi) => pi.metadata.chef_operation === operation);
+      if (matches.length > 1) throw conflict('More than one payment has this operation. Check the payments before retrying.');
+      return matches[0];
+    };
 
     return this.alone(`create:${operation}`, async () => {
       try {
+        const session = await this.session(sessionId);
+        if (!session?.payment_collection_id || session.provider_id !== PROVIDER_ID) throw conflict('The payment session could not be verified.');
+        const collection = session.payment_collection_id;
         let pi = operation === sessionId ? undefined : await find();
         if (!pi) {
           try {
             pi = await this.stripe.create(operation, {
               amount, currency, capture_method: this.settings.captureMethod, automatic_payment_methods: { enabled: true },
               ...(fee ? { application_fee_amount: fee } : {}),
-              metadata: { chef_store: this.settings.store, chef_operation: operation, session_id: sessionId, fee_basis: basis },
+              metadata: { chef_store: this.settings.store, chef_collection: collection, chef_operation: operation, session_id: sessionId, fee_basis: basis },
             });
           } catch (err) {
             // Unanswered, or this key already made a payment for an earlier session: Stripe's list settles which
@@ -120,8 +154,8 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
         if (pi.status === 'canceled') throw conflict('This payment attempt was cancelled. Start a new one.');
         const same = pi.amount === amount && pi.currency === currency && (pi.application_fee_amount ?? 0) === fee && pi.metadata.fee_basis === basis;
         if (!same) throw conflict('This operation already started a payment with different terms.');
-        // A retry has a new Medusa session: the payment now belongs to it, and no longer to the one that was dropped
-        if (pi.metadata.session_id !== sessionId) pi = await this.stripe.update(pi.id, { metadata: { session_id: sessionId } });
+        if (pi.metadata.session_id !== sessionId) pi = await this.recoverCreate(pi, sessionId, collection);
+        if (pi.metadata.chef_collection !== collection) throw conflict('This payment belongs to another collection.');
         const data = snapshot(this.settings, pi);
         assertOwned(this.settings, pi, { ...data, session_id: sessionId });
         return { id: pi.id, data: data as unknown as Record<string, unknown> };
@@ -300,6 +334,14 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
     }
     const session_id = pi.metadata?.session_id;
     if (pi.livemode !== false || pi.metadata?.chef_store !== this.settings.store || !session_id) return ignore;
+    // Medusa's process-payment workflow selects by session alone. Validate both local records
+    // before handing it an action: otherwise a stale reference can capture a different payment.
+    const session = await this.session(session_id);
+    if (!session || pi.id !== event.data.object.id) throw conflict('The payment event has no matching session.');
+    assertSession(this.settings, pi, session);
+    const rows = await this.payments().listPayments({ payment_session_id: session_id }, { take: 2 });
+    if (rows.length > 1) throw conflict('The payment is recorded more than once.');
+    if (rows[0]) assertOwned(this.settings, pi, rows[0].data as PaymentData);
     const action = {
       succeeded: PaymentActions.SUCCESSFUL, requires_capture: PaymentActions.AUTHORIZED, processing: PaymentActions.PENDING_AUTHORIZATION, canceled: PaymentActions.CANCELED,
     }[pi.status as string] ?? PaymentActions.REQUIRES_MORE;

@@ -1,6 +1,8 @@
 /** What a payment's stored `data` holds, and the proof that a Stripe payment is the one it describes. */
 import { MedusaError } from '@medusajs/framework/utils';
-import type { ChefPaymentSettings } from './config';
+import type { PaymentSessionDTO } from '@medusajs/framework/types';
+import { PROVIDER_ID, type ChefPaymentSettings } from './config';
+import { toMinor } from './money';
 import type { Intent, StripeRefund } from './stripe-api';
 
 export type RefundRecord = { id: string; operation: string | null; amount: number; status: StripeRefund['status'] };
@@ -42,4 +44,14 @@ export function assertOwned(settings: ChefPaymentSettings, pi: Intent, data: Pay
     data.amount === pi.amount && data.currency === pi.currency && data.fee_basis === pi.metadata.fee_basis &&
     data.application_fee_amount === (pi.application_fee_amount ?? 0);
   if (!same) throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'This payment does not match this store\'s Stripe record. Nothing was changed.');
+}
+
+/** An external session reference is a lookup hint, not permission to act on that session. */
+export function assertSession(settings: ChefPaymentSettings, pi: Intent, session: PaymentSessionDTO): void {
+  if (session.id !== pi.metadata.session_id || session.provider_id !== PROVIDER_ID ||
+      session.payment_collection_id !== pi.metadata.chef_collection || session.currency_code !== pi.currency ||
+      toMinor(session.amount, session.currency_code) !== pi.amount) {
+    throw new MedusaError(MedusaError.Types.NOT_ALLOWED, 'This payment does not match its session.');
+  }
+  assertOwned(settings, pi, session.data as PaymentData);
 }

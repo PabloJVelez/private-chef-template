@@ -202,8 +202,11 @@ uses it yet. It has only run against a synthetic Stripe. It calls Stripe with `f
   refused. The fee's basis is kept on the payment: an update keeps that rule, and a per-ticket fee with a new total needs the
   ticket lines (`context.chef_lines`, which only server code can send).
 - **Lost answers.** An unanswered write is settled by reading the payment again, or fails saying that it is not known. It is
-  never repeated blindly. Creating accepts a stable `context.idempotency_key`; a retry finds the payment it made, even after
-  Stripe has forgotten the key. A refund must have a stable `idempotency_key`. Another refund is refused while Stripe has
+  never repeated blindly. Creating accepts a stable `context.idempotency_key`. Keep and reuse the original
+  session if creation succeeded. A second create fails rather than moving a recorded payment to a new session.
+  Recovery only adopts an unpaid, unrecorded attempt for the same collection. The payment provider uses its
+  own module's public session and payment reads, including before dispatching a signed event. An external
+  session reference alone cannot authorize a capture. A refund must have a stable `idempotency_key`. Another refund is refused while Stripe has
   one that is not recorded here.
 - **Separate facts.** Medusa marks a refund `succeeded` once the provider accepts it. Stripe's own status is in the payment's
   `data.refunds`, and `checkPayments` reports authorized, captured, refunded, pending, failed and net amounts from Stripe.
@@ -213,6 +216,7 @@ uses it yet. It has only run against a synthetic Stripe. It calls Stripe with `f
 - **Reconciliation** (`checkPayments`) compares every payment with Stripe and, when asked, records what Stripe already did. It
   never charges, captures or refunds. Its one write at Stripe cancels an unpaid payment that was never recorded here (so its
   client secret was never given out). Medusa's outbox gives up after three tries, so an empty queue proves nothing.
+  Each provider intent is accounted for by its own ID. Conflicting session references stop automatic repair.
 - **Two calls recording one payment at once.** Medusa prevents this with a unique index that only its Postgres migration makes.
   The SQLite port does not have it, so the provider lets one call through and `recorded_twice` reports any that exist.
 - **Not here:** partial capture (Medusa does not tell a provider the amount, so Admin's is refused), disputes, live keys.
