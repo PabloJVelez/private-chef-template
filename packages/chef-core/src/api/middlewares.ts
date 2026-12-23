@@ -5,7 +5,7 @@ import {
   type MedusaResponse,
 } from '@medusajs/framework/http';
 import { guardPartialCapture, guardPaymentEvent, PAYMENT_WORKFLOWS } from '../lib/payments/guards';
-import { guardTicketCart, guardTicketCollection, guardTicketOrder, guardTicketOrderBody, guardTicketOrderCancel, guardTicketStock, TICKET_SALE_WORKFLOWS } from '../lib/ticket-sale-guards';
+import { guardTicketCart, guardTicketCollection, guardTicketOrder, guardTicketOrderBody, guardTicketOrderCancel, guardTicketPayment, guardTicketStock, TICKET_SALE_WORKFLOWS } from '../lib/ticket-sale-guards';
 import { guardCartTickets, guardTicketImport, guardTicketProducts, guardTicketSalesChannel, TICKET_CATALOG_WORKFLOWS } from '../lib/ticket-catalog';
 
 /** Workflows that write a chef event. Their only callers are the storefront's and Admin's chef-event routes. */
@@ -46,7 +46,8 @@ export default defineMiddlewares({
     ...['order-edits', 'returns', 'claims', 'exchanges'].map((path) => ({ matcher: `/admin/${path}`, methods: ['POST' as const], middlewares: [guardTicketOrderBody] })),
     ...['/admin/reservations', '/admin/reservations/:id'].map((matcher) => ({ matcher, methods: ['POST' as const, 'DELETE' as const], middlewares: [guardTicketStock] })),
     { matcher: '/hooks/payment/:provider', methods: ['POST'], middlewares: [guardPaymentEvent] },
-    { matcher: '/admin/payments/:id/capture', methods: ['POST'], middlewares: [guardPartialCapture] },
+    { matcher: '/admin/payments/:id/capture', methods: ['POST'], middlewares: [guardPartialCapture, guardTicketPayment] },
+    { matcher: '/admin/payments/:id/refund', methods: ['POST'], middlewares: [guardTicketPayment] },
     {
       // Medusa's own Admin route can run any workflow by id: without this, Admin could write events past
       // the request route's checks. Compared with the decoded parameter.

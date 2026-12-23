@@ -279,9 +279,9 @@ export class AdminChefEventsResource {
     return this.client.fetch<{ refund: 'none' | 'done' | 'pending'; ticketSales?: AdminTicketSales }>(`/admin/chef-events/${id}/ticket-sales/refund`, { method: 'POST', body: data, signal: AbortSignal.timeout(60_000) })
   }
 
-  /** Compare every checkout and order of this booking with Stripe. Never charges or refunds */
+  /** Compare active checkouts and orders of this booking with Stripe. Never charges or refunds */
   checkTicketSales(id: string) {
-    return this.client.fetch<{ unanswered: number; ticketSales?: AdminTicketSales }>(`/admin/chef-events/${id}/ticket-sales/check`, { method: 'POST', body: {}, signal: AbortSignal.timeout(60_000) })
+    return this.client.fetch<{ unanswered: number; authorizationHolds: string[]; ticketSales?: AdminTicketSales }>(`/admin/chef-events/${id}/ticket-sales/check`, { method: 'POST', body: {}, signal: AbortSignal.timeout(60_000) })
   }
 
   /** Cancel a pending request. The guest is not emailed */

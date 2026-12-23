@@ -62,6 +62,16 @@ it('sends the total that was shown; a refusal is shown, and an unknown result sa
   expect(await post(fields, cookie)).toMatchObject({ data: { error: expect.stringMatching(/never charged or booked twice/) }, init: { status: 502 } });
 });
 
+it('explains missing cookies without starting another hold', async () => {
+  answers({ 'GET /store/ticket-sales/ev_1': [200, { offer }] });
+  const { data: { requestKey } } = await get();
+  medusaFetch.mockClear();
+  expect(await post({ intent: 'start', requestKey })).toMatchObject({
+    data: { error: expect.stringMatching(/enable cookies/i) }, init: { status: 409 },
+  });
+  expect(medusaFetch).not.toHaveBeenCalled();
+});
+
 it('refuses an old form rather than starting a hold that this browser cannot recover', async () => {
   answers({ 'GET /store/ticket-sales/ev_1': [200, { offer }] });
   const old = await get();

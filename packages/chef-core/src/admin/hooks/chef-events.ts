@@ -97,7 +97,7 @@ export const useAdminTicketSalesMutation = (id: string) => {
     networkMode: 'always',
     retry: false,
     mutationFn: async (action: 'open' | 'stop' | 'check') =>
-      action === 'check' ? sdk.admin.chefEvents.checkTicketSales(id) : { unanswered: 0, ...(await sdk.admin.chefEvents.setTicketSales(id, action === 'open')) },
+      action === 'check' ? sdk.admin.chefEvents.checkTicketSales(id) : { unanswered: 0, authorizationHolds: [] as string[], ...(await sdk.admin.chefEvents.setTicketSales(id, action === 'open')) },
     onSettled: () => void queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
   })
 }

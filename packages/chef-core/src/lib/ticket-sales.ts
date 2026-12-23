@@ -42,6 +42,8 @@ export type TicketSale = {
 export type TicketSales = { sales: TicketSale[]; sold: number; held: number; left: number; leftCents: number; problem: string | null };
 
 export const requestId = (eventId: string, requestKey: string) => `cart_ticket_${createHash('sha256').update(`${eventId}\n${requestKey}`).digest('hex').slice(0, 32)}`;
+// The provider records this separately from Medusa's cart/collection links and binding metadata.
+export const ticketOperation = (cartId: string) => `ticket:${cartId}`;
 export const SALE_KEY = 'chef_ticket_sale';
 export const cents = (amount: unknown) => Math.round(Number(amount ?? 0) * 100);
 export const saleOf = (metadata: any): SaleBinding | null => (metadata?.[SALE_KEY]?.version === 1 ? metadata[SALE_KEY] : null);

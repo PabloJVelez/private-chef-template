@@ -91,7 +91,10 @@ export const action = async ({ request, context, params }: ActionFunctionArgs) =
       const seats = Number(form.get('seats'));
       const quoted = Number(form.get(`total-${seats}`));
       const requestKey = String(form.get('requestKey') ?? '');
-      if (!attempt || attempt.key !== requestKey) {
+      if (!attempt) {
+        return data({ error: 'Enable cookies for this site and reload so we can recover your seats if the connection drops. This request did not hold any seats.' }, { status: 409 });
+      }
+      if (attempt.key !== requestKey) {
         return data({ error: 'This form is out of date. Reload to check your seats before trying again.' }, { status: 409 });
       }
       const checkout = await startTicketCheckout(context, { eventId, seats, expectedTotalCents: quoted, email: String(form.get('email') ?? ''), requestKey });

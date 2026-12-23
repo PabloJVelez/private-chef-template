@@ -5,7 +5,7 @@
  */
 import type { MedusaNextFunction, MedusaRequest, MedusaResponse } from '@medusajs/framework/http';
 import { ContainerRegistrationKeys, MedusaError, Modules } from '@medusajs/framework/utils';
-import { requireCancellableOrder } from './ticket-checkout';
+import { requireCancellableOrder, requireTicketPayment } from './ticket-checkout';
 import { hasTicketVariant } from './ticket-catalog';
 import { saleOf } from './ticket-sales';
 
@@ -62,6 +62,24 @@ export async function guardTicketOrder(req: MedusaRequest, res: MedusaResponse, 
 
 export async function guardTicketOrderBody(req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) {
   if (await ticketOrder(req.scope, (req.body as { order_id?: unknown } | undefined)?.order_id)) return refuse(res, ORDER_ONLY);
+  next();
+}
+
+export async function guardTicketPayment(req: MedusaRequest, res: MedusaResponse, next: MedusaNextFunction) {
+  const [payment] = await req.scope.resolve(Modules.PAYMENT).listPayments({ id: req.params.id }, { take: 1 });
+  if (!payment?.payment_collection_id) return next();
+  const { data } = await req.scope.resolve(ContainerRegistrationKeys.QUERY).graph({
+    entity: 'payment_collection', fields: ['id', 'metadata', 'cart.metadata', 'order.metadata'], filters: { id: payment.payment_collection_id },
+  });
+  const [collection] = data as any[];
+  const binding = saleOf(collection?.metadata) ?? saleOf(collection?.cart?.metadata) ?? saleOf(collection?.order?.metadata);
+  if (!binding) return next();
+  try {
+    await requireTicketPayment(req.scope, binding, payment.id);
+  } catch {
+    res.status(409).json({ type: 'conflict', message: 'This ticket payment could not be verified. Use Check Payments on the booking first.' });
+    return;
+  }
   next();
 }
 

@@ -8,7 +8,7 @@ type Color = "green" | "orange" | "red" | "grey" | "blue"
 /** An order is never shown as paid because it exists: only a recorded capture is. */
 const PAYMENT: Record<AdminTicketSale["payment"], [string, Color]> = {
   none: ["Payment not started", "grey"],
-  awaiting: ["No payment recorded", "grey"],
+  awaiting: ["Payment unconfirmed", "grey"],
   authorized: ["Authorized, not charged", "blue"],
   captured: ["Paid", "green"],
   partially_refunded: ["Partly refunded", "orange"],
@@ -72,7 +72,7 @@ export const TicketSales = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO
           <Badge size="2xsmall" color={sales.open ? "green" : "grey"}>{sales.open ? "Test checkout open" : "Closed"}</Badge>
         </div>
         <div className="flex flex-wrap gap-2">
-          {sales.sales.length > 0 && <Button size="small" variant="secondary" onClick={() => run("check")} disabled={busy}>Check Payments</Button>}
+          {live.length > 0 && <Button size="small" variant="secondary" onClick={() => run("check")} disabled={busy}>Check Payments</Button>}
           {sales.open ? (
             <Button size="small" variant="secondary" onClick={() => run("stop")} disabled={busy}>Stop Sales</Button>
           ) : (
@@ -93,7 +93,7 @@ export const TicketSales = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO
         </div>
       )}
       {!conflict && (sales.problem ?? (chefEvent.status === "confirmed" ? sales.blocked : null)) && <Text size="small" role="alert" className="text-ui-fg-error">{sales.problem ?? sales.blocked}</Text>}
-      {sales.sales.length > 0 && <Text size="small">Payment statuses are the last recorded. Use Check Payments to refresh them.</Text>}
+      {sales.sales.length > 0 && <Text size="small">Payment statuses are the last recorded. Check Payments refreshes active sales only.</Text>}
       {sales.sales.length > 0 && (
         <ul className="divide-y">
           {sales.sales.map((sale) => (
@@ -104,7 +104,11 @@ export const TicketSales = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO
               </Text>
               <span className="flex flex-wrap items-center gap-2">
                 <Badge size="2xsmall" color="grey">{orderLabel(sale)}</Badge>
-                <Badge size="2xsmall" color={PAYMENT[sale.payment][1]}>{PAYMENT[sale.payment][0]}</Badge>
+                {sale.order === "none" && sale.payment === "awaiting" && sale.cartId && change.data?.authorizationHolds?.includes(sale.cartId) ? (
+                  <Badge size="2xsmall" color="orange">Last check: authorized, no order</Badge>
+                ) : (
+                  <Badge size="2xsmall" color={PAYMENT[sale.payment][1]}>{PAYMENT[sale.payment][0]}</Badge>
+                )}
                 {sale.order === "placed" && !sale.problem && (
                   <Button size="small" variant="secondary" disabled={busy} onClick={() => giveBack(sale)}>{sale.paidCents ? "Refund and Cancel" : "Cancel Order"}</Button>
                 )}

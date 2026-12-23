@@ -12,7 +12,7 @@
 import type { ILockingModule } from '@medusajs/framework/types';
 import { ContainerRegistrationKeys, MedusaError, Modules } from '@medusajs/framework/utils';
 import { checkPayments } from './payments/reconcile';
-import { readTicketSales } from './ticket-sales';
+import { readTicketSales, ticketOperation } from './ticket-sales';
 import { readBookingTicket, ticketStarted, type AcceptedBooking, type BookingTicketRecord } from './event-ticket';
 
 type Container = { resolve: (key: string) => any };
@@ -98,11 +98,11 @@ export async function requireSettledOrders(container: Container, event: Accepted
   const { sales } = await readTicketSales(container, event, ticket).catch((error) => { throw refuse(unreadable(container, error)); });
   const settled = sales.filter((s) => s.settled);
   if (!settled.length) return;
-  const { payments } = await checkPayments(container, false, settled.map((s) => s.sessionId!)).catch(() => {
+  const { payments } = await checkPayments(container, false, new Map(settled.map((s) => [s.sessionId!, ticketOperation(s.cartId!)]))).catch(() => {
     throw refuse('its cancelled ticket orders could not be checked with Stripe');
   });
   if (payments.length !== settled.length || payments.some((p) => p.problems.length || !p.funds || p.funds.net !== 0 || p.funds.authorized || p.funds.refundPending))
-    throw refuse('Stripe does not show the money of its cancelled ticket orders as returned. Use Check Payments');
+    throw refuse('the refunds or released authorizations for cancelled ticket orders could not be verified. Check the payment records with Stripe before retrying');
 }
 
 /**

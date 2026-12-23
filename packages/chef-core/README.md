@@ -204,17 +204,23 @@ payments. There is no new table, index, migration, provider or dependency.
   does not match is reported as a problem and never repaired by guessing. The cart, order and collection must carry the
   same binding. The collection links, session and payment must agree too. A missing order link can be restored from an
   unambiguous cart after interruption; a conflicting link blocks repair, refund and cancellation. Check the records
-  before trying again. Matching amounts or guest names are not proof of ownership.
+  before trying again. Matching amounts or guest names are not proof of ownership. Even if all local links agree,
+  the provider's original PaymentIntent must name this cart in `chef_operation` (`ticket:<cartId>`). Missing or
+  conflicting evidence blocks ticket reconciliation, capture, refund and cancellation. This is the creation
+  operation on the intent, not the separate idempotency key on a refund.
 - **Money.** Totals are in minor units from the accepted price. Whoever takes the last seats pays the cents that do not divide.
   The guest sends the total they saw. If it no longer applies, the answer is 409.
 - **Retries.** The cart's ID comes from the event and the browser's random key, so the same request is the same checkout. The
   page sets that key in an HttpOnly cookie first, including on the next form after release. A stale form cannot create
-  a second hold. The cookie can preserve a warning across reloads, never a successful payment.
+  a second hold. The cookie can preserve a warning across reloads, never a successful payment. If the cookie is absent,
+  the page explains how to enable cookies before trying again.
 - **Separate facts.** The order and the payment are separate fields. An order, a redirect or an authorization is never `captured`.
 - **Checking** (guest: Check payment; chef: Check Payments) asks Stripe, records what happened, finishes a stopped order and
   releases expired unpaid holds. A failed lookup counts as unanswered, even for a placed order. Admin shows last recorded
-  amounts. A paid checkout whose booking has changed (deposit, extras, start time passed, cancelled or no verified time)
-  keeps its seats held without an order. This applies to signed events too. Check Payments records the payment, never
+  amounts. Check Payments refreshes active sales only. On a blocked checkout, a confirmed provider authorization is
+  shown as a hold without an order, not as a completed sale. Check it again after provider-side resolution.
+  Cancelling the booking still verifies settled payments with the provider. A paid checkout whose booking has changed
+  (deposit, extras, start time passed, cancelled or no verified time) keeps its seats held without an order. This applies to signed events too. Check Payments records the payment, never
   automatically refunds it. After a provider-side refund use Check Payments again. Stop Sales alone does not void a hold.
 - **Refund and Cancel** (`:id/ticket-sales/refund`) is the only refund here, and only on the chef's confirmation. It refunds what
   is left of one order under a key made from the order and that amount, then cancels it. A pending refund keeps the order open.
