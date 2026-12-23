@@ -19,7 +19,9 @@ import { ContainerRegistrationKeys, MedusaError, Modules } from '@medusajs/frame
 type Container = { resolve: (key: string) => any };
 
 /** Set by the app. `publish` is for isolated tests only: no app setting turns it on. */
-export type ChefTicketSettings = { tenant: string; enabled: boolean; publish?: boolean };
+export type ChefTicketSettings = { tenant: string; enabled: boolean; publish?: boolean; checkout?: TicketCheckoutSettings | null };
+/** Phase 5.2D (ticket-checkout.ts). Fixture terms only: there is no value for real sales. */
+export type TicketCheckoutSettings = { mode: 'fixture'; holdMinutes: number };
 export const ticketSettings = (container: Container): ChefTicketSettings | null =>
   container.resolve('configModule').projectConfig.chefTickets ?? null;
 export const ticketsEnabled = (container: Container) => ticketSettings(container)?.enabled === true;
@@ -174,6 +176,8 @@ const isReady = (ticket: BookingTicketRecord | null): ticket is BookingTicketRec
 export type BookingTicketRecord = {
   productId: string; variantId: string; sku: string; itemId: string; locationId: string; stocked: number; reserved: number;
   status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number;
+  /** The chef opened this booking's checkout (ticket-checkout.ts). The product is a draft either way. */
+  salesOpen: boolean;
 };
 
 /** The same evidence is required to finish an acceptance, to show a ready ticket in Admin and to withdraw it. */
@@ -209,6 +213,7 @@ async function readTicket(container: Container, spec: TicketSpec, productId: str
     unitPrice: spec.unitPrice,
     currency: currency as string,
     unallocatedCents: spec.metadata.unallocated_cents,
+    salesOpen: product.metadata?.chef_ticket_sales?.state === 'open',
   };
 }
 
@@ -221,11 +226,12 @@ export async function readBookingTicket(container: Container, event: AcceptedBoo
 }
 
 /** For Admin: the ticket of an accepted booking, or that it is not what the acceptance made. */
-export async function ticketSummary(container: Container, event: AcceptedBooking & { status: string }): Promise<TicketSummary | undefined> {
+export async function ticketSummary(container: Container, event: AcceptedBooking & { status: string }, inOrders = 0): Promise<TicketSummary | undefined> {
   if (!event.productId) return undefined;
   const ticket = await readBookingTicket(container, event);
   if (event.status === 'cancelled' && ticket?.stocked === 0 && ticket.reserved === 0) return { state: 'withdrawn' };
-  if (!isReady(ticket)) return { state: 'unverified' };
+  // Seats in verified orders are reserved stock. Any other reservation is somebody else's
+  if (!ticket || !isReady({ ...ticket, reserved: ticket.reserved - inOrders })) return { state: 'unverified' };
   const { status, quantity, unitPrice, currency, unallocatedCents } = ticket;
   return { state: 'ready', status, quantity, unitPrice, currency, unallocatedCents };
 }

@@ -40,6 +40,34 @@ export type MarketingAttributionPayload = {
   last_touch?: MarketingAttributionTouch
 }
 
+/** One checkout or order of a booking's tickets. The order and its payment are separate facts. */
+export type AdminTicketSale = {
+  cartId: string | null
+  orderId: string | null
+  displayId: number | null
+  order: 'none' | 'placed' | 'cancelled'
+  seats: number
+  cents: number
+  email: string | null
+  expiresAt: string | null
+  payment: 'none' | 'awaiting' | 'authorized' | 'captured' | 'partially_refunded' | 'refund_pending' | 'refunded' | 'voided' | 'unresolved'
+  /** Captured and not refunded */
+  paidCents: number
+  problem: string | null
+  settled: boolean
+}
+export type AdminTicketSales = {
+  available: boolean
+  open: boolean
+  blocked: string | null
+  problem: string | null
+  seats: { total: number; sold: number; held: number; left: number }
+  currency: string
+  soldCents: number
+  leftCents: number
+  sales: AdminTicketSale[]
+}
+
 // Define the types for our chef events
 export interface AdminChefEventDTO {
   id: string
@@ -98,6 +126,10 @@ export interface AdminChefEventDTO {
   additionalCharges?: AdminChefEventAdditionalCharge[] | null
   /** The booking's draft ticket (GET detail, when productId is set) */
   ticket?: { state: 'ready'; status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number } | { state: 'unverified' } | { state: 'withdrawn' }
+  /** Phase 5.2D: absent unless the store has the isolated ticket checkout or this booking has a sale */
+  ticketSales?: AdminTicketSales
+  /** Its sales and payment records could not be read: unknown, not none */
+  ticketSalesUnreadable?: true
   availableTickets?: number
   tipAmount?: number | null
   tipMethod?: string | null
@@ -235,6 +267,21 @@ export class AdminChefEventsResource {
   /** Release the time of a cancelled booking whose cancellation did not finish */
   finishCancellation(id: string) {
     return this.change<{ replayed: boolean }>(`${id}/cancellation/finish`, {}, AbortSignal.timeout(15_000))
+  }
+
+  /** Open or stop a confirmed booking's isolated ticket checkout. Stopping keeps every sale */
+  setTicketSales(id: string, open: boolean) {
+    return this.client.fetch<{ ticketSales?: AdminTicketSales }>(`/admin/chef-events/${id}/ticket-sales`, { method: 'POST', body: { open }, signal: AbortSignal.timeout(15_000) })
+  }
+
+  /** Refund what is left of one ticket order and cancel it. A repeat cannot refund twice */
+  refundTicketOrder(id: string, data: { orderId: string; expectedRefundCents: number }) {
+    return this.client.fetch<{ refund: 'none' | 'done' | 'pending'; ticketSales?: AdminTicketSales }>(`/admin/chef-events/${id}/ticket-sales/refund`, { method: 'POST', body: data, signal: AbortSignal.timeout(60_000) })
+  }
+
+  /** Compare active checkouts and orders of this booking with Stripe. Never charges or refunds */
+  checkTicketSales(id: string) {
+    return this.client.fetch<{ unanswered: number; authorizationHolds: string[]; ticketSales?: AdminTicketSales }>(`/admin/chef-events/${id}/ticket-sales/check`, { method: 'POST', body: {}, signal: AbortSignal.timeout(60_000) })
   }
 
   /** Cancel a pending request. The guest is not emailed */

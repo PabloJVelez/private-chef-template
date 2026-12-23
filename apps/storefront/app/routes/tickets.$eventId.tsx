@@ -1,0 +1,211 @@
+/**
+ * Phase 5.2D: the unlisted page of one booking's tickets. 404 unless its chef opened the test checkout. No card can be
+ * entered: the payment is simulated outside this page, and "Check payment" asks what became of it.
+ *
+ * The browser gets a random key before it sends anything, in an HttpOnly cookie, and the store finds the checkout by it:
+ * a closed tab or a lost answer comes back to the same checkout. The total sent is the one shown, and the store refuses
+ * it if it no longer applies.
+ */
+import { Button } from '@app/components/common/buttons/Button';
+import { Container } from '@app/components/common/container/Container';
+import {
+  checkTicketCheckout,
+  fetchTicketCheckout,
+  fetchTicketOffer,
+  startTicketCheckout,
+  TicketCheckoutRefused,
+  type TicketCheckout,
+} from '@libs/util/server/data/ticket-checkout.server';
+import { isMedusaTransportError } from '@libs/util/server/medusa-transport.server';
+import { useEffect, useRef, useState } from 'react';
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from 'react-router';
+import { createCookie, data, Form, redirect, useActionData, useLoaderData, useNavigation } from 'react-router';
+
+// Not limited to this page's path: the router reads its data from `<page>.data`, which such a cookie does not reach
+const cookieFor = (eventId: string, request: Request) =>
+  createCookie(`ticket_${eventId}`, {
+    path: '/tickets', httpOnly: true, sameSite: 'lax', secure: new URL(request.url).protocol === 'https:', maxAge: 7 * 86_400,
+  });
+const EVENT_ID = /^[A-Za-z0-9_-]{1,100}$/;
+const KEY = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+// Old cookies hold just a key. A check can also leave a caution for the redirect and reloads:
+// a local GET cannot prove what happened at the provider. Never take a success state from the browser.
+type Attempt = { key: string; caution?: 'processing' | 'unresolved'; ordered?: boolean };
+async function readAttempt(cookie: ReturnType<typeof cookieFor>, request: Request): Promise<Attempt | null> {
+  const value = await cookie.parse(request.headers.get('cookie'));
+  const key = typeof value === 'string' ? value : value?.key;
+  if (typeof key !== 'string' || !KEY.test(key)) return null;
+  return value.caution === 'processing' || value.caution === 'unresolved'
+    ? { key, caution: value.caution, ordered: value.ordered === true } : { key };
+}
+function attemptFor(key: string, checkout: TicketCheckout): Attempt {
+  return checkout.state === 'processing' || checkout.state === 'unresolved'
+    ? { key, caution: checkout.state, ordered: checkout.ordered } : { key };
+}
+const notFound = () => new Response('Not found', { status: 404 });
+const PRIVATE = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' };
+
+export const meta: MetaFunction = () => [{ title: 'Event tickets' }, { name: 'robots', content: 'noindex, nofollow' }];
+export const headers = () => PRIVATE;
+
+const unavailable = (error: unknown) => {
+  if (isMedusaTransportError(error)) return new Response(error.message, { status: 503, statusText: 'Store unavailable' });
+  return error;
+};
+
+export const loader = async ({ request, context, params }: LoaderFunctionArgs) => {
+  const eventId = params.eventId ?? '';
+  if (!EVENT_ID.test(eventId)) throw notFound();
+  try {
+    const cookie = cookieFor(eventId, request);
+    const attempt = await readAttempt(cookie, request);
+    const checkout = attempt && await fetchTicketCheckout(context, eventId, attempt.key);
+    // A newly recorded order or refund supersedes a pending hold. An unanswered check on an
+    // existing order must not turn back into a confident "paid" just because it was paid last time.
+    if (attempt?.caution && checkout && checkout.ordered === attempt.ordered &&
+        !['released', 'refunded', 'cancelled', 'unresolved'].includes(checkout.state)) {
+      checkout.state = attempt.caution;
+    }
+    // A finished or running checkout stays readable after sales stop
+    const offer = checkout && checkout.state !== 'released' ? null : await fetchTicketOffer(context, eventId);
+    if (!offer && !checkout) throw notFound();
+    // A key is used for one checkout. After a released one, the next needs its own; the page still shows what happened
+    const key = attempt && !(checkout && offer) ? attempt.key : crypto.randomUUID();
+    const next = checkout && !offer ? attemptFor(key, checkout) : { key };
+    return data({ offer, checkout, requestKey: key }, { headers: { ...PRIVATE, 'set-cookie': await cookie.serialize(next) } });
+  } catch (error) {
+    throw unavailable(error);
+  }
+};
+
+export const action = async ({ request, context, params }: ActionFunctionArgs) => {
+  const eventId = params.eventId ?? '';
+  if (!EVENT_ID.test(eventId)) throw notFound();
+  const cookie = cookieFor(eventId, request);
+  const form = await request.formData();
+  const intent = form.get('intent');
+  const here = `/tickets/${eventId}`;
+  try {
+    const attempt = await readAttempt(cookie, request);
+    if (intent === 'start') {
+      const seats = Number(form.get('seats'));
+      const quoted = Number(form.get(`total-${seats}`));
+      const requestKey = String(form.get('requestKey') ?? '');
+      if (!attempt) {
+        return data({ error: 'Enable cookies for this site and reload so we can recover your seats if the connection drops. This request did not hold any seats.' }, { status: 409 });
+      }
+      if (attempt.key !== requestKey) {
+        return data({ error: 'This form is out of date. Reload to check your seats before trying again.' }, { status: 409 });
+      }
+      const checkout = await startTicketCheckout(context, { eventId, seats, expectedTotalCents: quoted, email: String(form.get('email') ?? ''), requestKey });
+      if (!checkout) throw notFound();
+      return redirect(here, { headers: { 'set-cookie': await cookie.serialize(attemptFor(requestKey, checkout)) } });
+    }
+    if (intent === 'forget') return redirect(here, { headers: { 'set-cookie': await cookie.serialize('', { maxAge: 0 }) } });
+    if (attempt && (intent === 'check' || intent === 'abandon')) {
+      const checkout = await fetchTicketCheckout(context, eventId, attempt.key);
+      if (checkout) {
+        const checked = await checkTicketCheckout(context, checkout.id, intent);
+        if (!checked) throw notFound();
+        return redirect(here, { headers: { 'set-cookie': await cookie.serialize(attemptFor(attempt.key, checked)) } });
+      }
+    }
+    return data({ error: 'This checkout was not found in this browser.' }, { status: 400 });
+  } catch (error) {
+    if (error instanceof Response) throw error;
+    if (error instanceof TicketCheckoutRefused) return data({ error: error.message }, { status: 409 });
+    if (isMedusaTransportError(error)) throw unavailable(error);
+    console.error('Ticket checkout failed:', (error as Error)?.message);
+    // The seats may be held already: the same form repeats the same request
+    return data({ error: 'We could not confirm the result. Try again: the same request is never charged or booked twice.' }, { status: 502 });
+  }
+};
+
+const money = (cents: number, currency: string) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: currency.toUpperCase() });
+const when = (iso: string, timeZone: string | null) =>
+  new Date(iso).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short', timeZone: timeZone ?? 'UTC' });
+
+const STATE: Record<TicketCheckout['state'], { title: string; text: string }> = {
+  awaiting_payment: { title: 'Your seats are held', text: 'Payment has not been confirmed. Check payment before giving up your seats.' },
+  payment_unavailable: { title: 'Your seats are held', text: 'The payment could not be started. Check again in a moment.' },
+  processing: { title: 'Your payment is processing', text: 'Your seats stay held. Check again in a moment.' },
+  authorized: { title: 'Your seats are booked', text: 'Your payment is authorized. It has not been charged yet.' },
+  paid: { title: 'Your seats are booked and paid', text: 'There is nothing more to do.' },
+  partially_refunded: { title: 'Part of your payment was refunded', text: 'Your order is still recorded.' },
+  refund_pending: { title: 'Your refund is on its way', text: 'It has not arrived yet.' },
+  refunded: { title: 'Your payment was refunded', text: 'Contact your chef if you did not expect this.' },
+  cancelled: { title: 'Your order was cancelled', text: 'Your card authorization was released. You were not charged.' },
+  released: { title: 'Your held seats were released', text: 'You were not charged. Choose seats again below.' },
+  unresolved: { title: 'We are still confirming your payment', text: 'Do not pay again. Check again in a moment, or contact your chef.' },
+};
+const CHECKABLE = ['awaiting_payment', 'payment_unavailable', 'processing', 'unresolved', 'authorized', 'refund_pending'];
+
+export default function TicketsPage() {
+  const { offer, checkout, requestKey } = useLoaderData<typeof loader>();
+  const result = useActionData<typeof action>();
+  const busy = useNavigation().state !== 'idle';
+  const [seats, setSeats] = useState(1);
+  // A choice made before the scripts loaded is already in the form: the total shown has to follow it
+  const select = useRef<HTMLSelectElement>(null);
+  useEffect(() => { if (select.current) setSeats(Number(select.current.value)); }, []);
+  const about = offer ?? checkout!;
+  const chosen = offer?.quotes.find((q) => q.seats === seats) ?? offer?.quotes[0];
+
+  return (
+    <Container className="py-12 lg:py-16">
+      <div className="mx-auto max-w-2xl">
+      <h1 className="mb-2 font-italiana text-4xl text-primary-900">Event tickets</h1>
+      <p className="mb-1 text-lg">{about.eventType.replace(/_/g, ' ')}</p>
+      <p className="mb-6 text-primary-600">{when(about.start, about.timeZone)}</p>
+      <p role="note" className="mb-6 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
+        Test checkout. Payments are simulated: do not enter card details anywhere, and nothing is charged.
+      </p>
+      {result?.error && <p role="alert" className="mb-6 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800">{result.error}</p>}
+
+      {checkout && (
+        <section aria-label="Your tickets" aria-live="polite" className="mb-8 space-y-3 rounded border border-primary-200 p-5">
+          <h2 className="text-2xl">{STATE[checkout.state].title}</h2>
+          <p>{STATE[checkout.state].text}</p>
+          <p>
+            {checkout.seats} {checkout.seats === 1 ? 'seat' : 'seats'}, <strong>{money(checkout.totalCents, checkout.currency)}</strong>
+            {checkout.reference ? <> · Order #{checkout.reference}</> : null}
+          </p>
+          <Form method="post" className="flex flex-wrap gap-3">
+            {CHECKABLE.includes(checkout.state) && <Button type="submit" name="intent" value="check" disabled={busy}>{busy ? 'Checking…' : 'Check payment'}</Button>}
+            {(checkout.state === 'awaiting_payment' || checkout.state === 'payment_unavailable') && (
+              <Button type="submit" name="intent" value="abandon" disabled={busy}>Give up these seats</Button>
+            )}
+            {checkout.ordered && !CHECKABLE.includes(checkout.state) && <Button type="submit" name="intent" value="forget" disabled={busy}>Buy more seats</Button>}
+          </Form>
+        </section>
+      )}
+
+      {offer && offer.seats.left === 0 && <p>No seats are left.</p>}
+      {offer && chosen && (
+        <Form method="post" className="space-y-5">
+          <p>{offer.seats.left} of {offer.seats.total} seats left. {money(offer.unitCents, offer.currency)} each.</p>
+          <input type="hidden" name="requestKey" value={requestKey} />
+          {offer.quotes.map((q) => <input key={q.seats} type="hidden" name={`total-${q.seats}`} value={q.totalCents} />)}
+          <label className="block">
+            <span className="mb-1 block">Seats</span>
+            <select ref={select} name="seats" value={chosen.seats} onChange={(e) => setSeats(Number(e.target.value))} className="w-full rounded border border-gray-300 p-2">
+              {offer.quotes.map((q) => <option key={q.seats} value={q.seats}>{`${q.seats} ${q.seats === 1 ? 'seat' : 'seats'}, ${money(q.totalCents, offer.currency)}`}</option>)}
+            </select>
+          </label>
+          <label className="block">
+            <span className="mb-1 block">Email</span>
+            <input name="email" type="email" required maxLength={254} autoComplete="email" className="w-full rounded border border-gray-300 p-2" />
+          </label>
+          <noscript><style>{'[data-scripted]{display:none}'}</style></noscript>
+          <p className="text-lg" data-scripted>Total: <strong>{money(chosen.totalCents, offer.currency)}</strong></p>
+          {chosen.totalCents !== chosen.seats * offer.unitCents && (
+            <p className="text-sm text-primary-600" data-scripted>The last seats include the {money(chosen.totalCents - chosen.seats * offer.unitCents, offer.currency)} that did not divide evenly.</p>
+          )}
+          <Button type="submit" name="intent" value="start" variant="primary" disabled={busy}>{busy ? 'Holding seats…' : 'Hold these seats'}</Button>
+          <p className="text-sm text-primary-600">Your seats are held for {offer.holdMinutes} minutes. No email is sent.</p>
+        </Form>
+      )}
+      </div>
+    </Container>
+  );
+}

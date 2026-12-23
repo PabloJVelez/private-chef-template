@@ -21,6 +21,7 @@ import { ACCEPTANCE_POLICY_MESSAGES, GOOGLE_CONFLICT, GOOGLE_STOPPED, GOOGLE_UNV
 import { googleCheck, googleFingerprint, requireSlot, type GoogleVerdict } from './availability/query';
 import { AvailabilityPolicyError } from './availability/policy-error';
 import { currentArrival } from './event-reschedule';
+import { attemptLock } from './attempt-lock';
 import { ensureTicket, publishTicket, ticketPrice, ticketsEnabled, ticketStarted, TICKET_UNVERIFIED } from './event-ticket';
 import { chefEmailSettings } from './request-emails';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
@@ -188,7 +189,7 @@ export async function resumeAcceptance(container: Container, eventId: string) {
 async function continueAttempt(container: Container, eventId: string, attemptId: string, started: boolean, google?: GoogleVerdict) {
   const locking: ILockingModule = container.resolve(Modules.LOCKING);
   return locking.execute(
-    'chef-accept:' + attemptId,
+    attemptLock(attemptId),
     () => settleAttempt(container, eventId, attemptId, started, google),
   );
 }

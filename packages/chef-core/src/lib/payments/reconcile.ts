@@ -164,10 +164,12 @@ async function repair(container: Container, api: StripeApi, settings: ChefPaymen
   }
 }
 
-/** What an older build could not finish. Throws when Stripe or the settings cannot be read: never "all clear". */
-export async function checkPayments(container: Container, apply = false): Promise<{ unresolved: number; payments: PaymentReport[] }> {
+/** What an older build could not finish. Throws when Stripe or the settings cannot be read: never "all clear".
+ * Scoped checks supply each session's expected creation operation. Even if all the local links agree,
+ * the original provider operation must match before repair or a caller can rely on this report. */
+export async function checkPayments(container: Container, apply = false, only?: ReadonlyMap<string, string>): Promise<{ unresolved: number; payments: PaymentReport[] }> {
   const settings = paymentSettings(container);
-  const sessions = await storedSessions(container);
+  const sessions = (await storedSessions(container)).filter((s) => !only || only.has(s.id));
   if (!settings) {
     if (sessions.length) throw new Error('This store has payments but no payment settings to check them with.');
     return { unresolved: 0, payments: [] };
@@ -186,7 +188,8 @@ export async function checkPayments(container: Container, apply = false): Promis
   const add = ({ pi: _, ...report }: PaymentReport & { pi?: Intent }) => reports.push(report);
   for (const session of sessions) {
     const report = await inspect(container, settings, api, session, intents);
-    if ((references.get(session.id) ?? 0) > 1) {
+    const matchesOperation = (pi?: Intent) => !only || (!!pi?.metadata.chef_operation && pi.metadata.chef_operation === only.get(session.id));
+    if (!matchesOperation(report.pi) || (references.get(session.id) ?? 0) > 1) {
       if (!report.problems.includes('mismatch')) report.problems.push('mismatch');
       add(report);
       continue;
@@ -202,8 +205,11 @@ export async function checkPayments(container: Container, apply = false): Promis
       if (err instanceof Refused && err.status === 404) return undefined; // still missing, which is what is reported
       throw err;
     }) : undefined;
-    add(await inspect(container, settings, api, again, pi ? [pi] : []));
+    const refreshed = await inspect(container, settings, api, again, pi ? [pi] : []);
+    if (!matchesOperation(pi) && !refreshed.problems.includes('mismatch')) refreshed.problems.push('mismatch');
+    add(refreshed);
   }
+  if (only) return { unresolved: reports.filter((r) => r.problems.length).length, payments: reports };
   // Money at Stripe with no session left here to explain it
   const claimed = new Set(reports.map((r) => r.intent));
   for (const pi of intents) {
