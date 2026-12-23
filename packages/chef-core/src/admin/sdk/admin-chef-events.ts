@@ -64,6 +64,7 @@ export type AdminTicketMail = {
   cents: number
   state: 'missing' | 'queued' | 'accepted' | 'failed' | 'uncertain' | 'stopped' | 'off'
   retrying: boolean
+  needsCheck: boolean
   at: string | null
 }
 export type AdminTicketSales = {

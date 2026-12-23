@@ -221,7 +221,6 @@ export async function composeTicketMail(container: Container, settings: ChefEmai
     event: { type: eventType, date, time },
     amount: money(mail.cents),
     charged: money(sale.cents),
-    refundReference: mail.refundId && mail.refundId.slice(-8).toUpperCase(),
     recorded: recordedAt.toLocaleDateString('en-US', { dateStyle: 'medium', timeZone: resolveChefEventDisplayZone(event) }),
     brand,
     year: recordedAt.getFullYear(),

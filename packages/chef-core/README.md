@@ -251,9 +251,14 @@ stored notification, and its work is one outbox event.
   12 times. A try with no clear answer is `uncertain`, and is not repeated after 23 hours, when the email API may have
   forgotten the key.
 - **No backfill.** A checkout is marked when it starts, only while receipts are on. Money first seen while they are off is
-  recorded as `off`. Turning receipts off stops queued ones for good.
+  recorded as `off`. When starting a store with receipts off, call `stopDisabledTicketMail` before serving it or
+  draining the outbox. This permanently stops pending notices even between attempts. An earlier acceptance stays
+  accepted and a possible handoff stays uncertain. A setting the store never runs with cannot stop a notice.
 - **Admin** shows each notice's state. `accepted` is the email API's answer, not proof of arrival. Check Payments queues what
-  is missing. An email never changes a payment, order, seat or reserved time.
+  is missing. After an hour without progress it also checks interrupted notices, even on a fully refunded, cancelled
+  order. Only unfinished records with attempts left qualify. The original key and buyer still apply; a potentially
+  accepted message outside the safe retry window is closed as uncertain without sending. A final failure or
+  uncertainty is not a resend action. An email never changes a payment, order, seat or reserved time.
 
 ## Payments (synthetic Stripe only)
 

@@ -19,7 +19,6 @@ export type TicketPaymentEmailProps = {
   amount: string
   /** The payment a refund belongs to */
   charged: string
-  refundReference: string | null
   recorded: string
   brand: { name: string; email: string; phone: string }
   year: number
@@ -36,7 +35,7 @@ const line = (label: string, value: string, total = false) => (
   </Row>
 )
 
-export function ticketPaymentEmail({ kind, to, order, event, amount, charged, refundReference, recorded, brand, year }: TicketPaymentEmailProps) {
+export function ticketPaymentEmail({ kind, to, order, event, amount, charged, recorded, brand, year }: TicketPaymentEmailProps) {
   const refund = kind === "refund"
   const tickets = `${order.tickets} ${order.tickets === 1 ? "ticket" : "tickets"}`
   return (
@@ -53,7 +52,6 @@ export function ticketPaymentEmail({ kind, to, order, event, amount, charged, re
       metaContent={
         <>
           <Text style={layoutStyles.metaText}>Order {order.reference}</Text>
-          {refundReference ? <Text style={layoutStyles.metaText}>Refund {refundReference}</Text> : null}
           <Text style={layoutStyles.metaText}>Recorded: {recorded}</Text>
           <Text style={{ ...layoutStyles.metaText, margin: 0 }}>Status: {refund ? "REFUNDED" : "PAID"} (SIMULATED)</Text>
         </>

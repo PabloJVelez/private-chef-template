@@ -10,7 +10,7 @@ import { Modules, NotificationStatus } from '@medusajs/framework/utils';
 import { deliverEmail, stopDelivery } from './deliver-email';
 import { composeTicketMail } from './request-emails';
 import { checkoutLock, readMailEvidence, verifyOrderPayment } from './ticket-checkout';
-import { DEDUPLICATION_MS, isOver, MAIL_ATTEMPTS, mailKey, queueTicketMail, ticketMailSettings, writeMail, type MailRecord, type TicketMail } from './ticket-mail';
+import { DEDUPLICATION_MS, isOver, MAIL_ATTEMPTS, mailKey, queueTicketMail, stoppedMail, ticketMailSettings, writeMail, type MailRecord, type StoredMail, type TicketMail } from './ticket-mail';
 
 type Container = { resolve<T = any>(key: string): T };
 
@@ -20,7 +20,7 @@ class Stop extends Error {}
 const wasRefused = (error: unknown) => /The email API answered 4(?!08|09)\d\d\b/.test(String((error as Error)?.message));
 
 export async function deliverTicketMail(container: Container, mail: TicketMail): Promise<void> {
-  const read = async (): Promise<MailRecord> => {
+  const read = async (): Promise<StoredMail> => {
     const [payment] = await container.resolve(Modules.PAYMENT).listPayments({ id: mail.paymentId }, { take: 1 });
     if (!payment) stopDelivery('Ticket notice stopped: its payment is gone');
     return payment.metadata?.[mail.slot] ?? { version: 1, kind: mail.kind, key: mail.key, to: mail.to, cents: mail.cents, state: 'queued', tries: 0, at: '' };
@@ -28,7 +28,10 @@ export async function deliverTicketMail(container: Container, mail: TicketMail):
   const write = (record: MailRecord) => writeMail(container, mail.paymentId, mail.slot, record);
   const before = await read();
   // Queued twice (a stop between the event and its record), for a buyer who is no longer this one: the record decides
-  if (isOver(before) || before.to !== mail.to || before.key !== mail.key || before.cents !== mail.cents) return;
+  if (before.state === 'off' || before.state === 'stopped') return stopDelivery('Ticket notice was stopped');
+  if (before.state === 'accepted') return;
+  if (isOver(before)) return stopDelivery('Ticket notice has no attempts left');
+  if (before.to !== mail.to || before.key !== mail.key || before.cents !== mail.cents) return;
 
   const [sent] = await container.resolve(Modules.NOTIFICATION).listNotifications({ idempotency_key: mail.key }, { take: 1 });
   if (sent?.status === NotificationStatus.SUCCESS) return write({ ...before, state: 'accepted', why: null });
@@ -37,7 +40,7 @@ export async function deliverTicketMail(container: Container, mail: TicketMail):
   const maybeSent = Boolean(before.handoffAt);
   const stop = async (why: string): Promise<never> => {
     // An earlier try may have reached the buyer: stopping now does not make that untrue
-    await write(maybeSent ? { ...record, state: 'uncertain', tries: MAIL_ATTEMPTS, why } : { ...record, state: 'stopped', why });
+    await write(stoppedMail(record, why));
     return stopDelivery(`Ticket notice stopped: ${why}`);
   };
   if (maybeSent && Date.now() - Date.parse(before.handoffAt!) > DEDUPLICATION_MS) return stop('an earlier try may have been accepted, and it is too late to repeat it safely');

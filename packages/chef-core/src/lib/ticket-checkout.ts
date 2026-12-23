@@ -30,7 +30,7 @@ import { fromMinor, toMinor } from './payments/money';
 import { checkPayments, type PaymentReport } from './payments/reconcile';
 import { assertSession, EXTERNAL_REFUND } from './payments/record';
 import { StripeApi } from './payments/stripe-api';
-import { mailNeedsCheck, mailSummary, queueTicketMail, ticketMailSettings, type MailSummary, type TicketMail } from './ticket-mail';
+import { mailSummary, queueTicketMail, ticketMailSettings, type MailSummary, type TicketMail } from './ticket-mail';
 import { cents, MAIL_MARK, orderIdOf, quoteSeats, readCart, readTicketSales, requestId, SALE_KEY, saleOf, sessionIn, ticketOperation, type SaleBinding, type TicketSale, type TicketSales } from './ticket-sales';
 
 type Container = { resolve<T = any>(key: string): T };
@@ -418,8 +418,13 @@ export async function verifyOrderPayment(container: Container, cartId: string): 
 }
 const catchUpMail = (container: Container, cartId: string) => locked(container, checkoutLock(cartId), async () => {
   const verified = await verifyOrderPayment(container, cartId);
-  if (verified) await queueTicketMail(container, verified.sale, verified.report);
-}).catch((error) => log(container).warn(`[tickets] checkout ${cartId}: its receipt was not queued: ${(error as Error)?.message}`));
+  if (!verified) return false;
+  await queueTicketMail(container, verified.sale, verified.report);
+  return true;
+}).catch((error) => {
+  log(container).warn(`[tickets] checkout ${cartId}: its receipt was not queued: ${(error as Error)?.message}`);
+  return false;
+});
 
 export type MailEvidence = { event: Booking; sale: TicketSale; currency: string; recordedAt: Date };
 // Of a refund that is on its way or not recorded here yet: the capture itself is not in doubt
@@ -450,7 +455,7 @@ export async function readMailEvidence(container: Container, mail: TicketMail): 
   return { event: now.event, sale, currency: binding.currency, recordedAt: new Date(recordedAt) };
 }
 
-/** Check active sales only. Booking cancellation still verifies settled orders independently with Stripe. */
+/** Check active sales and recover stranded notices. Leave other settled orders alone. */
 export async function checkTicketSales(container: Container, eventId: string): Promise<{ unanswered: number; authorizationHolds: string[] }> {
   const now = await readContext(container, eventId);
   if (!now) throw refuse("This booking has no ticket that can be verified as its own.");
@@ -459,7 +464,7 @@ export async function checkTicketSales(container: Container, eventId: string): P
   for (const sale of now.sales.sales) {
     if (sale.settled) {
       const [payment] = await mailPayments(container, [sale]);
-      if (mailNeedsCheck(mailSummary(sale, payment))) await catchUpMail(container, sale.cartId!);
+      if (mailSummary(sale, payment).some((m) => m.needsCheck) && (!sale.cartId || !(await catchUpMail(container, sale.cartId)))) unanswered++;
       continue;
     }
     if (!sale.cartId) {

@@ -10,7 +10,7 @@
  * on, so an earlier purchase never gets one. A capture or refund first seen while they are off is recorded as `off`,
  * and turning them on later sends nothing for it.
  */
-import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils';
+import { ContainerRegistrationKeys, Modules, NotificationStatus } from '@medusajs/framework/utils';
 import { ticketSettings } from './event-ticket';
 import { paymentSettings, PROVIDER_ID, type ChefPaymentSettings } from './payments/config';
 import type { PaymentReport } from './payments/reconcile';
@@ -37,6 +37,8 @@ export type MailRecord = {
   handoffAt?: string | null;
   why?: string | null;
 };
+// A disabled notice has no message to send. Do not invent a recipient or a key for a missing record.
+export type StoredMail = MailRecord | { version: 1; state: 'off'; at: string };
 export type TicketMail = { cartId: string; orderId: string; paymentId: string; slot: string; refundId: string | null; kind: MailRecord['kind']; key: string; to: string; cents: number };
 
 export function ticketMailSettings(container: Container): { email: ChefEmailSettings; payments: ChefPaymentSettings } | null {
@@ -55,7 +57,7 @@ export const isOver = (record: MailRecord) => ['accepted', 'stopped', 'off'].inc
 const abandoned = (record: MailRecord) => !isOver(record) && Date.now() - Date.parse(record.at) > ABANDONED_MS;
 
 /** Medusa merges metadata key by key, so two notices of one payment never overwrite each other. */
-export async function writeMail(container: Container, paymentId: string, slot: string, record: MailRecord) {
+export async function writeMail(container: Container, paymentId: string, slot: string, record: StoredMail) {
   await container.resolve(Modules.PAYMENT).updatePayment({ id: paymentId, metadata: { [slot]: { ...record, at: new Date().toISOString() } } });
 }
 
@@ -78,8 +80,8 @@ export async function queueTicketMail(container: Container, sale: TicketSale, re
     const cents = due.cents ?? report.funds.captured;
     if (!due.refundId && cents !== sale.cents) continue;
     const slot = slotOf(due.refundId);
-    const existing = payment.metadata?.[slot] as MailRecord | undefined;
-    if (existing && !abandoned(existing)) continue;
+    const existing = payment.metadata?.[slot] as StoredMail | undefined;
+    if (existing?.state === 'off' || (existing && !abandoned(existing))) continue;
     const { store, connected_account_id: account } = payment.data as PaymentData;
     const key = mailKey({ store, account }, report.intent, due.refundId);
     const mail: TicketMail = { cartId: sale.cartId, orderId: sale.orderId, paymentId: payment.id, slot, refundId: due.refundId, kind: due.refundId ? 'refund' : 'receipt', key, to: existing?.to ?? sale.email, cents };
@@ -112,32 +114,72 @@ export async function requestMailCheck(container: Container, of: { orderId?: str
 }
 
 /** For Admin. `accepted` is the email API's answer, never proof of arrival. `missing`: due, and not queued yet. */
-export type MailSummary = { kind: MailRecord['kind']; cents: number; state: Exclude<MailState, 'sending'> | 'missing'; retrying: boolean; at: string | null };
+export type MailSummary = { kind: MailRecord['kind']; cents: number; state: Exclude<MailState, 'sending'> | 'missing'; retrying: boolean; needsCheck: boolean; at: string | null };
 export function mailSummary(sale: Pick<TicketSale, 'mails' | 'orderId' | 'cents' | 'problem'>, payment: any): MailSummary[] {
   if (!sale.mails || !sale.orderId || !payment) return [];
   return dueOf(payment).map(({ refundId, cents }) => {
-    const record = payment.metadata?.[slotOf(refundId)] as MailRecord | undefined;
-    const base = { kind: refundId ? ('refund' as const) : ('receipt' as const), cents: record?.cents ?? cents ?? sale.cents };
-    if (!record) return { ...base, state: 'missing', retrying: false, at: null };
+    const record = payment.metadata?.[slotOf(refundId)] as StoredMail | undefined;
+    const base = { kind: refundId ? ('refund' as const) : ('receipt' as const), cents: cents ?? sale.cents };
+    if (!record) return { ...base, state: 'missing', retrying: false, needsCheck: true, at: null };
+    if (record.state === 'off') return { ...base, state: 'off', retrying: false, needsCheck: false, at: record.at };
+    // Only the record distinguishes a stranded attempt from a final failure or uncertain handoff.
+    const needsCheck = abandoned(record);
     // Being sent right now, or the store stopped while it was: nobody knows whether the email left
-    return { ...base, state: record.state === 'sending' ? 'uncertain' : record.state, retrying: !isOver(record) && !abandoned(record), at: record.at };
+    return { ...base, cents: record.cents, state: record.state === 'sending' ? 'uncertain' : record.state, retrying: !isOver(record) && !needsCheck, needsCheck, at: record.at };
   });
 }
-export const mailNeedsCheck = (mail: MailSummary[]) => mail.some((m) => m.state === 'missing' || (!m.retrying && m.state === 'queued'));
 
-/** A notice that an older build would never send: due and not queued, or not over yet. */
-export async function ticketMailOutstanding(container: Container): Promise<boolean> {
+async function* outstandingMail(container: Container) {
   const take = 200;
   for (let skip = 0; ; skip += take) {
     const payments = await container.resolve(Modules.PAYMENT).listPayments({ provider_id: PROVIDER_ID }, { take, skip, order: { id: 'ASC' }, relations: ['captures'] });
     for (const payment of payments) {
-      const records = dueOf(payment).map(({ refundId }) => payment.metadata?.[slotOf(refundId)] as MailRecord | undefined);
-      if (records.some((r) => r && !isOver(r))) return true;
-      if (!records.some((r) => !r)) continue;
-      const cartId = await mailedCheckout(container, { paymentId: payment.id });
-      // Money without an order has no receipt to miss. It is reported as an open sale instead
-      if (cartId && (await container.resolve(ContainerRegistrationKeys.QUERY).graph({ entity: 'order_cart', fields: ['order_id'], filters: { cart_id: cartId } })).data.length) return true;
+      let markedOrder: boolean | undefined;
+      for (const { refundId } of dueOf(payment)) {
+        const slot = slotOf(refundId);
+        const record = payment.metadata?.[slot] as StoredMail | undefined;
+        if (record) {
+          if (record.state === 'off' || isOver(record)) continue;
+        } else {
+          // A stop between enqueue and writeMail leaves no record. Exclude unmarked checkouts and money without an order.
+          if (markedOrder === undefined) {
+            const cartId = await mailedCheckout(container, { paymentId: payment.id });
+            markedOrder = !!cartId && !!(await container.resolve(ContainerRegistrationKeys.QUERY).graph({ entity: 'order_cart', fields: ['order_id'], filters: { cart_id: cartId } })).data.length;
+          }
+          if (!markedOrder) continue;
+        }
+        yield { paymentId: payment.id as string, slot, record };
+      }
     }
-    if (payments.length < take) return false;
+    if (payments.length < take) return;
+  }
+}
+
+/** A notice that an older build would never send: due and not queued, or not over yet. */
+export async function ticketMailOutstanding(container: Container): Promise<boolean> {
+  for await (const _ of outstandingMail(container)) return true;
+  return false;
+}
+
+/** A possible handoff stays uncertain even when no further attempt is allowed. */
+export const stoppedMail = (record: MailRecord, why: string): MailRecord =>
+  record.handoffAt ? { ...record, state: 'uncertain', tries: MAIL_ATTEMPTS, why } : { ...record, state: 'stopped', why };
+
+/**
+ * Called once at store startup, before requests and before the outbox drains. A retry may not run at all while
+ * this setting is off. Persist the stop here, even for abandoned notices. Never contact a provider at startup.
+ */
+export async function stopDisabledTicketMail(container: Container): Promise<void> {
+  if (ticketMailSettings(container)) return;
+  for await (const { paymentId, slot, record } of outstandingMail(container)) {
+    if (!record) {
+      await writeMail(container, paymentId, slot, { version: 1, state: 'off', at: '' });
+      continue;
+    }
+    // The previous Worker may have stopped after Medusa recorded success but before we updated the payment.
+    const [sent] = await container.resolve(Modules.NOTIFICATION).listNotifications({ idempotency_key: record.key }, { take: 1 });
+    await writeMail(container, paymentId, slot, sent?.status === NotificationStatus.SUCCESS
+      ? { ...record, state: 'accepted', why: null }
+      : stoppedMail(record, 'ticket receipts are off'));
   }
 }

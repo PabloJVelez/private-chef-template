@@ -27,7 +27,7 @@ const MAIL: Record<AdminTicketMail["state"], [string, Color]> = {
   stopped: ["stopped, not sent", "grey"],
   off: ["not sent, receipts were off", "grey"],
 }
-const mailLabel = (mail: AdminTicketMail) => `${MAIL[mail.state][0]}${mail.retrying && mail.state !== "queued" ? ", trying again" : ""}`
+const mailLabel = (mail: AdminTicketMail) => `${MAIL[mail.state][0]}${mail.needsCheck ? ", use Check Payments" : mail.retrying && mail.state !== "queued" ? ", trying again" : ""}`
 const orderLabel = (sale: AdminTicketSale) =>
   sale.order === "none" ? (sale.expiresAt && Date.parse(sale.expiresAt) <= Date.now() ? "Checkout expired" : "In checkout") : sale.order === "cancelled" ? "Order cancelled" : "Ordered"
 
@@ -41,7 +41,7 @@ export const TicketSales = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO
   const [problem, setProblem] = useState<string>()
   const money = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: sales.currency.toUpperCase() })
   const live = sales.sales.filter((s) => !s.settled)
-  const unsent = sales.sales.some((s) => s.mail.some((m) => m.state === "missing" || (m.state === "queued" && !m.retrying)))
+  const unsent = sales.sales.some((s) => s.mail.some((m) => m.needsCheck))
   const told = (sale: AdminTicketSale) => (sales.receipts && sale.mail.length > 0 ? "The buyer gets a refund notice by email." : "The guest is not emailed.")
   // The booking ended first and a sale is still there: the time stays reserved until somebody settles the money
   const conflict = chefEvent.status === "cancelled" && live.length > 0
@@ -111,7 +111,7 @@ export const TicketSales = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO
         </div>
       )}
       {!conflict && (sales.problem ?? (chefEvent.status === "confirmed" ? sales.blocked : null)) && <Text size="small" role="alert" className="text-ui-fg-error">{sales.problem ?? sales.blocked}</Text>}
-      {sales.sales.length > 0 && <Text size="small">Payment statuses are the last recorded. Check Payments refreshes active sales only.</Text>}
+      {sales.sales.length > 0 && <Text size="small">Payment statuses are the last recorded. Check Payments refreshes active sales and checks missing or interrupted notices.</Text>}
       {sales.sales.length > 0 && (
         <ul className="divide-y">
           {sales.sales.map((sale) => (
