@@ -14,7 +14,7 @@ import { ContainerRegistrationKeys, Modules, NotificationStatus } from '@medusaj
 import { ticketSettings } from './event-ticket';
 import { paymentSettings, PROVIDER_ID, type ChefPaymentSettings } from './payments/config';
 import type { PaymentReport } from './payments/reconcile';
-import type { PaymentData } from './payments/record';
+import { isRefundRecord, type PaymentData } from './payments/record';
 import { chefEmailSettings, type ChefEmailSettings } from './request-emails';
 import { MAIL_MARK, saleOf, type TicketSale } from './ticket-sales';
 
@@ -61,11 +61,22 @@ export async function writeMail(container: Container, paymentId: string, slot: s
   await container.resolve(Modules.PAYMENT).updatePayment({ id: paymentId, metadata: { [slot]: { ...record, at: new Date().toISOString() } } });
 }
 
-/** The money a payment's records show, and so the notices it calls for. `refunds` is Stripe's status, as last read. */
-const dueOf = (payment: any): { refundId: string | null; cents: number | null }[] => [
-  ...(payment?.captures?.length ? [{ refundId: null, cents: null }] : []),
-  ...((payment?.data as PaymentData | undefined)?.refunds ?? []).filter((r) => r.status === 'succeeded').map((r) => ({ refundId: r.id, cents: r.amount })),
-];
+/** Stored provider data is not a typed API response. Keep known notices even if another entry is damaged. */
+export function noticesOf(payment: { data?: PaymentData; captures?: unknown[] }) {
+  const due: { refundId: string | null; cents: number | null; off?: boolean }[] = [];
+  if (payment.captures?.length) due.push({ refundId: null, cents: null, off: payment.data?.receipt_off });
+  const refunds = payment.data?.refunds;
+  if (!Array.isArray(refunds)) return { due, unreadable: true };
+  let unreadable = false;
+  for (const r of refunds) {
+    if (!isRefundRecord(r)) {
+      unreadable = true;
+      continue;
+    }
+    if (r.status === 'succeeded') due.push({ refundId: r.id, cents: r.amount, off: r.notice_off });
+  }
+  return { due, unreadable };
+}
 
 /**
  * Queues each notice this order calls for and does not have. The caller holds the checkout's lock and has just compared
@@ -76,18 +87,23 @@ export async function queueTicketMail(container: Container, sale: TicketSale, re
   if (!sale.mails || !sale.orderId || !sale.cartId || !sale.email || sale.problem || !report.funds || !report.intent || report.payment !== sale.paymentId) return;
   const payment = await container.resolve(Modules.PAYMENT).retrievePayment(sale.paymentId, { relations: ['captures'] });
   const settings = ticketMailSettings(container);
-  for (const due of dueOf(payment)) {
+  const notices = noticesOf(payment);
+  if (notices.unreadable) throw new Error('Unreadable refund history: ticket email not queued.');
+  for (const due of notices.due) {
     const cents = due.cents ?? report.funds.captured;
     if (!due.refundId && cents !== sale.cents) continue;
     const slot = slotOf(due.refundId);
     const existing = payment.metadata?.[slot] as StoredMail | undefined;
     if (existing?.state === 'off' || (existing && !abandoned(existing))) continue;
+    if (due.off || !settings) {
+      if (!existing) await writeMail(container, payment.id, slot, { version: 1, state: 'off', at: '' });
+      continue;
+    }
     const { store, connected_account_id: account } = payment.data as PaymentData;
     const key = mailKey({ store, account }, report.intent, due.refundId);
     const mail: TicketMail = { cartId: sale.cartId, orderId: sale.orderId, paymentId: payment.id, slot, refundId: due.refundId, kind: due.refundId ? 'refund' : 'receipt', key, to: existing?.to ?? sale.email, cents };
-    if (settings) await container.resolve(Modules.EVENT_BUS).emit({ name: TICKET_MAIL_EVENT, data: mail }, { attempts: MAIL_ATTEMPTS });
-    else if (existing) continue;
-    await writeMail(container, payment.id, slot, existing ?? { version: 1, kind: mail.kind, key, to: mail.to, cents, state: settings ? 'queued' : 'off', tries: 0, at: '' });
+    await container.resolve(Modules.EVENT_BUS).emit({ name: TICKET_MAIL_EVENT, data: mail }, { attempts: MAIL_ATTEMPTS });
+    await writeMail(container, payment.id, slot, existing ?? { version: 1, kind: mail.kind, key, to: mail.to, cents, state: 'queued', tries: 0, at: '' });
   }
 }
 
@@ -102,7 +118,7 @@ export async function mailedCheckout(container: Container, { orderId, paymentId 
     ({ metadata } = (await query.graph({ entity: 'payment_collection', fields: ['metadata'], filters: { id: payment.payment_collection_id } })).data[0] ?? {});
   }
   const cartId = saleOf(metadata)?.cart;
-  if (!cartId) return null;
+  if (typeof cartId !== 'string' || !cartId) return null;
   const [cart] = await container.resolve(Modules.CART).listCarts({ id: cartId }, { take: 1 });
   return cart?.metadata?.[MAIL_MARK] ? cartId : null;
 }
@@ -117,10 +133,10 @@ export async function requestMailCheck(container: Container, of: { orderId?: str
 export type MailSummary = { kind: MailRecord['kind']; cents: number; state: Exclude<MailState, 'sending'> | 'missing'; retrying: boolean; needsCheck: boolean; at: string | null };
 export function mailSummary(sale: Pick<TicketSale, 'mails' | 'orderId' | 'cents' | 'problem'>, payment: any): MailSummary[] {
   if (!sale.mails || !sale.orderId || !payment) return [];
-  return dueOf(payment).map(({ refundId, cents }) => {
+  return noticesOf(payment).due.map(({ refundId, cents, off }) => {
     const record = payment.metadata?.[slotOf(refundId)] as StoredMail | undefined;
     const base = { kind: refundId ? ('refund' as const) : ('receipt' as const), cents: cents ?? sale.cents };
-    if (!record) return { ...base, state: 'missing', retrying: false, needsCheck: true, at: null };
+    if (!record) return { ...base, state: off ? 'off' : 'missing', retrying: false, needsCheck: !off, at: null };
     if (record.state === 'off') return { ...base, state: 'off', retrying: false, needsCheck: false, at: record.at };
     // Only the record distinguishes a stranded attempt from a final failure or uncertain handoff.
     const needsCheck = abandoned(record);
@@ -135,8 +151,19 @@ async function* outstandingMail(container: Container) {
     const payments = await container.resolve(Modules.PAYMENT).listPayments({ provider_id: PROVIDER_ID }, { take, skip, order: { id: 'ASC' }, relations: ['captures'] });
     for (const payment of payments) {
       let markedOrder: boolean | undefined;
-      for (const { refundId } of dueOf(payment)) {
+      const { due, unreadable } = noticesOf(payment);
+      // A suppression saved with the money needs no order lookup and cannot strand a missing notice.
+      const slots = new Set<string>();
+      for (const { refundId, off } of due) {
         const slot = slotOf(refundId);
+        if (!off || payment.metadata?.[slot]) slots.add(slot);
+      }
+      if (unreadable) {
+        // Block rollback, but still stop this payment's recorded notices and continue with other payments.
+        yield null;
+        for (const key of Object.keys(payment.metadata ?? {})) if (key.startsWith(PREFIX)) slots.add(key);
+      }
+      for (const slot of slots) {
         const record = payment.metadata?.[slot] as StoredMail | undefined;
         if (record) {
           if (record.state === 'off' || isOver(record)) continue;
@@ -155,7 +182,7 @@ async function* outstandingMail(container: Container) {
   }
 }
 
-/** A notice that an older build would never send: due and not queued, or not over yet. */
+/** Never allow a downgrade with incomplete mail or unreadable evidence. */
 export async function ticketMailOutstanding(container: Container): Promise<boolean> {
   for await (const _ of outstandingMail(container)) return true;
   return false;
@@ -171,7 +198,9 @@ export const stoppedMail = (record: MailRecord, why: string): MailRecord =>
  */
 export async function stopDisabledTicketMail(container: Container): Promise<void> {
   if (ticketMailSettings(container)) return;
-  for await (const { paymentId, slot, record } of outstandingMail(container)) {
+  for await (const notice of outstandingMail(container)) {
+    if (notice === null) continue; // Unreadable history alone is not a notice. Storage or stop failures still propagate.
+    const { paymentId, slot, record } = notice;
     if (!record) {
       await writeMail(container, paymentId, slot, { version: 1, state: 'off', at: '' });
       continue;

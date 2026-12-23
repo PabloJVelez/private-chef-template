@@ -30,7 +30,7 @@ import { fromMinor, toMinor } from './payments/money';
 import { checkPayments, type PaymentReport } from './payments/reconcile';
 import { assertSession, EXTERNAL_REFUND } from './payments/record';
 import { StripeApi } from './payments/stripe-api';
-import { mailSummary, queueTicketMail, ticketMailSettings, type MailSummary, type TicketMail } from './ticket-mail';
+import { mailSummary, noticesOf, queueTicketMail, ticketMailSettings, type MailSummary, type TicketMail } from './ticket-mail';
 import { cents, MAIL_MARK, orderIdOf, quoteSeats, readCart, readTicketSales, requestId, SALE_KEY, saleOf, sessionIn, ticketOperation, type SaleBinding, type TicketSale, type TicketSales } from './ticket-sales';
 
 type Container = { resolve<T = any>(key: string): T };
@@ -444,6 +444,9 @@ export async function readMailEvidence(container: Container, mail: TicketMail): 
   if (!report?.funds || !report.intent || report.payment !== mail.paymentId || report.funds.captured !== sale.cents || report.funds.currency !== binding.currency ||
       report.problems.some((p) => !REFUND_NEWS.includes(p))) throw unverified();
   const [payment] = await container.resolve(Modules.PAYMENT).listPayments({ id: mail.paymentId }, { take: 1, relations: ['captures', 'refunds'] });
+  if (!payment) throw unverified();
+  const { due, unreadable } = noticesOf(payment);
+  if (unreadable || !due.some((d) => d.refundId === mail.refundId && !d.off)) throw unverified();
   let recordedAt = payment.captures[0]?.created_at;
   if (mail.refundId) {
     const refund = (await new StripeApi(settings).refunds(report.intent)).find((r) => r.id === mail.refundId);

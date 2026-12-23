@@ -10,7 +10,7 @@ import { processPaymentWorkflowId } from '@medusajs/medusa/core-flows';
 import { MathBN, Modules, PaymentActions } from '@medusajs/framework/utils';
 import { PROVIDER_ID, paymentSettings, type ChefPaymentSettings, type Container } from './config';
 import { fromMinor, toMinor } from './money';
-import { assertOwned, assertSession, EXTERNAL_REFUND, isLiveRefund, refundRecord, type PaymentData } from './record';
+import { assertOwned, assertSession, EXTERNAL_REFUND, isLiveRefund, isRefundRecord, refundRecord, type PaymentData } from './record';
 import { recoverPrice } from './price-change';
 import { Refused, StripeApi, type Intent, type StripeRefund } from './stripe-api';
 
@@ -80,7 +80,11 @@ export async function reconcileRefunds(container: Container, settings: ChefPayme
     }
   }
   const now = await service.retrievePayment(paymentId);
-  await service.updatePayment({ id: paymentId, data: { ...now.data, refunds: stripe.map(refundRecord) } });
+  const history = (now.data as PaymentData).refunds;
+  if (!Array.isArray(history) || !history.every(isRefundRecord)) throw new Error('The stored refund history could not be verified.');
+  const previous = new Map(history.map((r) => [r.id, r]));
+  const refunds = stripe.map((r) => refundRecord(r, settings, previous.get(r.id)));
+  await service.updatePayment({ id: paymentId, data: { ...now.data, refunds } });
   if (failed) {
     const { payments: all } = await service.retrievePaymentCollection(payment.payment_collection_id, { relations: ['payments', 'payments.refunds'] });
     const total = all.flatMap((p: any) => p.refunds ?? []).reduce((sum: any, r: any) => MathBN.add(sum, r.amount), MathBN.convert(0));

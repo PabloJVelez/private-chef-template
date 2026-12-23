@@ -15,6 +15,7 @@ import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
 import { ticketPrice, ticketSettings, type AcceptedBooking, type BookingTicketRecord } from './event-ticket';
 import { paymentSettings, PROVIDER_ID } from './payments/config';
+import { isRefundRecord, type PaymentData } from './payments/record';
 
 type Container = { resolve: (key: string) => any };
 
@@ -90,8 +91,10 @@ function paymentOf(collection: any, total: number, ordered: boolean): SalePaymen
   const [captured, refunded] = [sum(payment.captures), sum(payment.refunds)];
   if (!captured) return payment.canceled_at ? 'voided' : 'authorized';
   if (captured !== total || payment.canceled_at || refunded > captured) return 'unresolved';
+  const history = (payment.data as PaymentData | undefined)?.refunds;
+  if (!Array.isArray(history) || !history.every(isRefundRecord)) return 'unresolved';
   if (!refunded) return 'captured';
-  if ((payment.data?.refunds ?? []).some((r: any) => ['pending', 'requires_action'].includes(r.status))) return 'refund_pending';
+  if (history.some((r) => ['pending', 'requires_action'].includes(r.status))) return 'refund_pending';
   return refunded === captured ? 'refunded' : 'partially_refunded';
 }
 

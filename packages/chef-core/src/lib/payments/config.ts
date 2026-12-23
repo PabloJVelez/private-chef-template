@@ -19,6 +19,8 @@ export type ChefPaymentSettings = {
   captureMethod: 'automatic' | 'manual';
   fee: FeeRule;
   refundApplicationFee: boolean;
+  /** Local decision only. No email credentials or delivery work belong in the provider. */
+  ticketReceipts?: boolean;
 };
 
 export type Container = { resolve: (key: string) => any };
