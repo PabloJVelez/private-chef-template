@@ -10,10 +10,14 @@ import { MENU_MODULE } from '../modules/menu';
 import type { ChefEventAcceptedEmailProps } from '../emails/chef-event-accepted';
 import type { ChefEventRejectedEmailProps } from '../emails/chef-event-rejected';
 import type { ChefEventRequestedEmailProps } from '../emails/chef-event-requested';
+import type { TicketPaymentEmailProps } from '../emails/ticket-payment';
 import { requestedStartInEventZone, resolveChefEventDisplayZone } from './chef-event-datetime-display';
 import { ACCEPTANCE_EMAIL_EVENT, REJECTION_EMAIL_EVENT, REQUEST_EMAIL_EVENT, type RequestEmail } from '../modules/chef-event/emails';
 import { CHEF_PROFILE_METADATA } from './provisioning/constants';
 import type { ChefProfile } from './provisioning/schema';
+import { fromMinor } from './payments/money';
+import type { MailEvidence } from './ticket-checkout';
+import { TICKET_MAIL_EVENT, type TicketMail } from './ticket-mail';
 
 type Container = { resolve: (key: string) => any };
 
@@ -198,5 +202,38 @@ export async function composeAcceptanceEmail(container: Container, settings: Che
     resource_type: 'chef_event',
     resource_id: request.id,
     idempotency_key: acceptanceEmailKey(request.id, attemptId, to),
+  };
+}
+
+/**
+ * The receipt for one captured ticket payment, or the notice of one refund, to the buyer of that order. Built from named
+ * fields: nothing of the booking's organizer, its address, its notes or its other buyers is passed to it.
+ */
+export async function composeTicketMail(container: Container, settings: ChefEmailSettings, mail: TicketMail, { event, sale, currency, recordedAt }: MailEvidence) {
+  const [{ response_time: _, ...brand }, eventType] = await Promise.all([storeBrand(container), eventTypeOf(container, event)]);
+  const money = (minor: number) => Number(fromMinor(minor, currency).numeric).toLocaleString('en-US', { style: 'currency', currency: currency.toUpperCase() });
+  const { date, time } = bookingOf(event, eventType);
+  const reference = `#${sale.displayId}`;
+  const props: TicketPaymentEmailProps = {
+    kind: mail.kind,
+    to: mail.to,
+    order: { reference, tickets: sale.seats },
+    event: { type: eventType, date, time },
+    amount: money(mail.cents),
+    charged: money(sale.cents),
+    recorded: recordedAt.toLocaleDateString('en-US', { dateStyle: 'medium', timeZone: resolveChefEventDisplayZone(event) }),
+    brand,
+    year: recordedAt.getFullYear(),
+  };
+  return {
+    to: mail.to,
+    from: `"${header(brand.name)}" <${settings.from}>`,
+    channel: 'email',
+    template: 'ticket-payment',
+    data: { ...props, subject: header(`Test ${mail.kind === 'refund' ? 'refund notice' : 'receipt'}: ${eventType}, order ${reference}`), ...(brand.email ? { reply_to: brand.email } : {}) },
+    trigger_type: TICKET_MAIL_EVENT,
+    resource_type: 'order',
+    resource_id: sale.orderId,
+    idempotency_key: mail.key,
   };
 }

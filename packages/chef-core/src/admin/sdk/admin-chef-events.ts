@@ -55,6 +55,17 @@ export type AdminTicketSale = {
   paidCents: number
   problem: string | null
   settled: boolean
+  /** What the buyer was emailed about this order's money. Empty unless it was bought while receipts were on */
+  mail: AdminTicketMail[]
+}
+/** `accepted` is the email service's answer, not proof of arrival. `missing`: due, and not queued yet */
+export type AdminTicketMail = {
+  kind: 'receipt' | 'refund'
+  cents: number
+  state: 'missing' | 'queued' | 'accepted' | 'failed' | 'uncertain' | 'stopped' | 'off'
+  retrying: boolean
+  needsCheck: boolean
+  at: string | null
 }
 export type AdminTicketSales = {
   available: boolean
@@ -65,6 +76,8 @@ export type AdminTicketSales = {
   currency: string
   soldCents: number
   leftCents: number
+  /** Whether buyers are emailed a receipt and refund notices */
+  receipts: boolean
   sales: AdminTicketSale[]
 }
 

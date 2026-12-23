@@ -329,7 +329,8 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
           throw conflict('Stripe has this refund with a different amount.');
         }
         if (!isLiveRefund(refund.status)) throw conflict('That refund failed at Stripe and no money was returned. Start a new refund.');
-        const refunds: RefundRecord[] = [...(data.refunds ?? []).filter((r) => r.id !== refund!.id), refundRecord(refund)];
+        const previous = data.refunds?.find((r) => r.id === refund!.id);
+        const refunds: RefundRecord[] = [...(data.refunds ?? []).filter((r) => r.id !== refund!.id), refundRecord(refund, this.settings, previous)];
         return { data: { ...snapshot(this.settings, pi, data), refunds } as any };
       } catch (err) {
         throw failure(err, 'refunded the payment');

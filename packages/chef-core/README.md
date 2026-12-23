@@ -228,7 +228,42 @@ payments. There is no new table, index, migration, provider or dependency.
 - **Ordinary routes.** `lib/ticket-sale-guards.ts` refuses changes to a ticket's cart, payment collection, order or stock through
   the standard store and Admin routes, and hooks repeat the checks inside the cart workflows.
 - **Before real sales:** capture timing, deposit, fee and refund rules; a refund for a paid checkout that has no order (today only in
-  Stripe itself); receipts; and a trial against Stripe's own test mode.
+  Stripe itself); and a trial against Stripe's own test mode.
+
+## Ticket receipts (isolated; off by default)
+
+`lib/ticket-mail.ts` and `lib/ticket-mail-delivery.ts` email the buyer of a ticket order one receipt per capture and one notice
+per refund that succeeded. They need `chefTickets.receipts`, a complete payment setup and email. There is no new table,
+ledger, provider or dependency: a notice's record is in its Medusa payment's own metadata, its message is Medusa's
+stored notification, and its work is one outbox event.
+
+- **When.** Only for a placed order whose payment has just been compared with Stripe, including the intent's original
+  `chef_operation`. An order, hold, authorization, redirect or signed event is not enough alone. A void is not a refund,
+  and a refund that is pending, failed, cancelled or waiting for action has no notice. Money without an order stays in
+  Check Payments; its receipt follows if that same order is completed and the receipt was eligible.
+- **What.** The buyer's own seats, the amount Stripe captured or refunded, the date in the chef's time zone and the order number.
+  A refund notice is about that one refund and states no balance. No organizer, address, notes, other buyers, provider
+  IDs or links to pay. The wording says the payment was simulated.
+- **Once.** The key is the store, the connected account and the payment intent or refund: never the webhook, booking or amount.
+  Orders, captures and refunds from any route queue a check (`chef-ticket.mail-check`), retried while Stripe cannot be read.
+- **Every try asks again** whether it is still on, still the same buyer and still true at Stripe. A queued message is never
+  retargeted: if the order's address changed, it stops. Retries send the first stored message under the same key, at most
+  12 times. A try with no clear answer is `uncertain`, and is not repeated after 23 hours, when the email API may have
+  forgotten the key.
+- **No backfill.** A checkout is marked when it starts, only while receipts are on. Money first seen while they are off is
+  recorded as `off`. The provider saves this decision with each capture and successful refund, not when an order
+  finally completes or a subscriber runs. A card authorization or a pending refund does not decide it. Pass the
+  effective `ticketReceipts` boolean with the payment settings, never the email provider's credentials.
+  When starting a store with receipts off, call `stopDisabledTicketMail` before serving it or
+  draining the outbox. This permanently stops pending notices even between attempts. An earlier acceptance stays
+  accepted and a possible handoff stays uncertain. A setting the store never runs with cannot stop a notice.
+  An unreadable refund list blocks delivery for that payment and prevents rollback, not store startup. The stop
+  still covers recorded notices for that payment and the rest of the store. A failed write is not a completed stop.
+- **Admin** shows each notice's state. `accepted` is the email API's answer, not proof of arrival. Check Payments queues what
+  is missing. After an hour without progress it also checks interrupted notices, even on a fully refunded, cancelled
+  order. Only unfinished records with attempts left qualify. The original key and buyer still apply; a potentially
+  accepted message outside the safe retry window is closed as uncertain without sending. A final failure or
+  uncertainty is not a resend action. An email never changes a payment, order, seat or reserved time.
 
 ## Payments (synthetic Stripe only)
 

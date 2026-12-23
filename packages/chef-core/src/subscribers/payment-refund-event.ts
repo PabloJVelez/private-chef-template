@@ -9,6 +9,7 @@ import { assertOwned } from '../lib/payments/record';
 import { reconcileRefunds } from '../lib/payments/reconcile';
 import { parseEvent, rawBytes, validSignature } from '../lib/payments/signature';
 import { StripeApi } from '../lib/payments/stripe-api';
+import { requestMailCheck } from '../lib/ticket-mail';
 
 type Hook = { provider: string; payload: { rawData: unknown; headers: Record<string, unknown> } };
 
@@ -28,6 +29,8 @@ export default async function paymentRefundEventHandler({ event: { data }, conta
   if (!payment) throw new Error('This refund is for a payment that is not recorded here yet.');
   assertOwned(settings, pi, payment.data);
   await reconcileRefunds(container as any, settings, payment.id);
+  // Recorded without a Medusa workflow, so no `payment.refunded` follows
+  await requestMailCheck(container as any, { paymentId: payment.id });
 }
 
 export const config: SubscriberConfig = {

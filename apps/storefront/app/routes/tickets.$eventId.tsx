@@ -202,7 +202,7 @@ export default function TicketsPage() {
             <p className="text-sm text-primary-600" data-scripted>The last seats include the {money(chosen.totalCents - chosen.seats * offer.unitCents, offer.currency)} that did not divide evenly.</p>
           )}
           <Button type="submit" name="intent" value="start" variant="primary" disabled={busy}>{busy ? 'Holding seats…' : 'Hold these seats'}</Button>
-          <p className="text-sm text-primary-600">Your seats are held for {offer.holdMinutes} minutes. No email is sent.</p>
+          <p className="text-sm text-primary-600">Your seats are held for {offer.holdMinutes} minutes. {offer.receipts ? 'A test receipt is emailed to this address after payment.' : 'No email is sent.'}</p>
         </Form>
       )}
       </div>

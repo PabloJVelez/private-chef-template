@@ -15,6 +15,7 @@ import { ContainerRegistrationKeys, Modules } from '@medusajs/framework/utils';
 import { CHEF_EVENT_MODULE } from '../modules/chef-event';
 import { ticketPrice, ticketSettings, type AcceptedBooking, type BookingTicketRecord } from './event-ticket';
 import { paymentSettings, PROVIDER_ID } from './payments/config';
+import { isRefundRecord, type PaymentData } from './payments/record';
 
 type Container = { resolve: (key: string) => any };
 
@@ -38,6 +39,8 @@ export type TicketSale = {
   interrupted: boolean;
   /** Over: cancelled (or never ordered) and no money is held, kept or on its way. Its seats are free again. */
   settled: boolean;
+  /** Started while receipts were on (ticket-mail.ts). Only such a purchase is ever emailed about. */
+  mails: boolean;
 };
 export type TicketSales = { sales: TicketSale[]; sold: number; held: number; left: number; leftCents: number; problem: string | null };
 
@@ -45,6 +48,8 @@ export const requestId = (eventId: string, requestKey: string) => `cart_ticket_$
 // The provider records this separately from Medusa's cart/collection links and binding metadata.
 export const ticketOperation = (cartId: string) => `ticket:${cartId}`;
 export const SALE_KEY = 'chef_ticket_sale';
+/** On the cart, beside the binding and never part of it: an older build ignores it. */
+export const MAIL_MARK = 'chef_ticket_mail';
 export const cents = (amount: unknown) => Math.round(Number(amount ?? 0) * 100);
 export const saleOf = (metadata: any): SaleBinding | null => (metadata?.[SALE_KEY]?.version === 1 ? metadata[SALE_KEY] : null);
 const query = (container: Container) => container.resolve(ContainerRegistrationKeys.QUERY);
@@ -86,8 +91,10 @@ function paymentOf(collection: any, total: number, ordered: boolean): SalePaymen
   const [captured, refunded] = [sum(payment.captures), sum(payment.refunds)];
   if (!captured) return payment.canceled_at ? 'voided' : 'authorized';
   if (captured !== total || payment.canceled_at || refunded > captured) return 'unresolved';
+  const history = (payment.data as PaymentData | undefined)?.refunds;
+  if (!Array.isArray(history) || !history.every(isRefundRecord)) return 'unresolved';
   if (!refunded) return 'captured';
-  if ((payment.data?.refunds ?? []).some((r: any) => ['pending', 'requires_action'].includes(r.status))) return 'refund_pending';
+  if (history.some((r) => ['pending', 'requires_action'].includes(r.status))) return 'refund_pending';
   return refunded === captured ? 'refunded' : 'partially_refunded';
 }
 
@@ -205,7 +212,7 @@ export async function readTicketSales(container: Container, event: AcceptedBooki
       cartId: sale?.cart ?? null, orderId: order.id, displayId: order.display_id ?? null, order: cancelled ? 'cancelled' : 'placed', seats: sale?.seats ?? linesSeats(order.items ?? []), cents: total,
       email: order.email ?? null, expiresAt: null, sessionId: sessionIn(collection)?.id ?? null, collectionId: collection?.id ?? null,
       paymentId: collection?.payments?.[0]?.id ?? null, payment: wrong ? 'unresolved' : payment, paidCents: wrong ? 0 : paidOf(collection), problem, interrupted,
-      settled: cancelled && !problem && (payment === 'voided' || payment === 'refunded'),
+      settled: cancelled && !problem && (payment === 'voided' || payment === 'refunded'), mails: Boolean(cart?.metadata?.[MAIL_MARK]),
     });
   }
   for (const cart of carts.data) {
@@ -219,7 +226,7 @@ export async function readTicketSales(container: Container, event: AcceptedBooki
       cartId: cart.id, orderId: null, displayId: null, order: 'none', seats: sale?.seats ?? linesSeats(cart.items ?? []), cents: total, email: cart.email ?? null,
       expiresAt: sale?.expires_at ?? null, sessionId: sessionIn(cart.payment_collection)?.id ?? null, collectionId: cart.payment_collection?.id ?? null,
       // Paid for a booking that had ended, and paid back: kept as the record of that money
-      paymentId: cart.payment_collection?.payments?.[0]?.id ?? null, payment: problem ? 'unresolved' : payment, paidCents: problem ? 0 : paidOf(cart.payment_collection), problem, interrupted: false, settled: !problem && (payment === 'voided' || payment === 'refunded'),
+      paymentId: cart.payment_collection?.payments?.[0]?.id ?? null, payment: problem ? 'unresolved' : payment, paidCents: problem ? 0 : paidOf(cart.payment_collection), problem, interrupted: false, settled: !problem && (payment === 'voided' || payment === 'refunded'), mails: Boolean(cart.metadata?.[MAIL_MARK]),
     });
   }
 

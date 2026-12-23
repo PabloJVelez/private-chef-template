@@ -19,7 +19,7 @@ import { ContainerRegistrationKeys, MedusaError, Modules } from '@medusajs/frame
 type Container = { resolve: (key: string) => any };
 
 /** Set by the app. `publish` is for isolated tests only: no app setting turns it on. */
-export type ChefTicketSettings = { tenant: string; enabled: boolean; publish?: boolean; checkout?: TicketCheckoutSettings | null };
+export type ChefTicketSettings = { tenant: string; enabled: boolean; publish?: boolean; checkout?: TicketCheckoutSettings | null; /** Phase 5.2E (ticket-mail.ts): receipts and refund notices. */ receipts?: boolean };
 /** Phase 5.2D (ticket-checkout.ts). Fixture terms only: there is no value for real sales. */
 export type TicketCheckoutSettings = { mode: 'fixture'; holdMinutes: number };
 export const ticketSettings = (container: Container): ChefTicketSettings | null =>
