@@ -228,7 +228,32 @@ payments. There is no new table, index, migration, provider or dependency.
 - **Ordinary routes.** `lib/ticket-sale-guards.ts` refuses changes to a ticket's cart, payment collection, order or stock through
   the standard store and Admin routes, and hooks repeat the checks inside the cart workflows.
 - **Before real sales:** capture timing, deposit, fee and refund rules; a refund for a paid checkout that has no order (today only in
-  Stripe itself); receipts; and a trial against Stripe's own test mode.
+  Stripe itself); and a trial against Stripe's own test mode.
+
+## Ticket receipts (isolated; off by default)
+
+`lib/ticket-mail.ts` and `lib/ticket-mail-delivery.ts` email the buyer of a ticket order one receipt per capture and one notice
+per refund that succeeded. They need `chefTickets.receipts`, a complete payment setup and email. There is no new table,
+ledger, provider or dependency: a notice's record is in its Medusa payment's own metadata, its message is Medusa's
+stored notification, and its work is one outbox event.
+
+- **When.** Only for a placed order whose payment has just been compared with Stripe, including the intent's original
+  `chef_operation`. An order, hold, authorization, redirect or signed event is not enough alone. A void is not a refund,
+  and a refund that is pending, failed, cancelled or waiting for action has no notice. Money without an order stays in
+  Check Payments; its receipt follows if that same order is completed.
+- **What.** The buyer's own seats, the amount Stripe captured or refunded, the date in the chef's time zone and the order number.
+  A refund notice is about that one refund and states no balance. No organizer, address, notes, other buyers, provider
+  IDs or links to pay. The wording says the payment was simulated.
+- **Once.** The key is the store, the connected account and the payment intent or refund: never the webhook, booking or amount.
+  Orders, captures and refunds from any route queue a check (`chef-ticket.mail-check`), retried while Stripe cannot be read.
+- **Every try asks again** whether it is still on, still the same buyer and still true at Stripe. A queued message is never
+  retargeted: if the order's address changed, it stops. Retries send the first stored message under the same key, at most
+  12 times. A try with no clear answer is `uncertain`, and is not repeated after 23 hours, when the email API may have
+  forgotten the key.
+- **No backfill.** A checkout is marked when it starts, only while receipts are on. Money first seen while they are off is
+  recorded as `off`. Turning receipts off stops queued ones for good.
+- **Admin** shows each notice's state. `accepted` is the email API's answer, not proof of arrival. Check Payments queues what
+  is missing. An email never changes a payment, order, seat or reserved time.
 
 ## Payments (synthetic Stripe only)
 

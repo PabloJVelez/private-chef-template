@@ -27,10 +27,11 @@ import { attemptLock } from './attempt-lock';
 import { readBookingTicket, ticketSettings, type AcceptedBooking, type BookingTicketRecord } from './event-ticket';
 import { paymentSettings, PROVIDER_ID } from './payments/config';
 import { fromMinor, toMinor } from './payments/money';
-import { checkPayments } from './payments/reconcile';
-import { assertSession } from './payments/record';
+import { checkPayments, type PaymentReport } from './payments/reconcile';
+import { assertSession, EXTERNAL_REFUND } from './payments/record';
 import { StripeApi } from './payments/stripe-api';
-import { cents, orderIdOf, quoteSeats, readCart, readTicketSales, requestId, SALE_KEY, saleOf, sessionIn, ticketOperation, type SaleBinding, type TicketSale, type TicketSales } from './ticket-sales';
+import { mailNeedsCheck, mailSummary, queueTicketMail, ticketMailSettings, type MailSummary, type TicketMail } from './ticket-mail';
+import { cents, MAIL_MARK, orderIdOf, quoteSeats, readCart, readTicketSales, requestId, SALE_KEY, saleOf, sessionIn, ticketOperation, type SaleBinding, type TicketSale, type TicketSales } from './ticket-sales';
 
 type Container = { resolve<T = any>(key: string): T };
 type Booking = AcceptedBooking & { status: string; requestedDate: Date | string; timeZone?: string | null; eventType: string; [key: string]: any };
@@ -42,7 +43,7 @@ const missing = () => new MedusaError(MedusaError.Types.NOT_FOUND, 'These ticket
 const log = (container: Container) => container.resolve(ContainerRegistrationKeys.LOGGER);
 const link = (container: Container) => container.resolve(ContainerRegistrationKeys.LINK);
 const locked = <T>(container: Container, key: string, run: () => Promise<T>) => container.resolve<ILockingModule>(Modules.LOCKING).execute(key, run);
-const checkoutLock = (cartId: string) => `chef-ticket-checkout:${cartId}`;
+export const checkoutLock = (cartId: string) => `chef-ticket-checkout:${cartId}`;
 const ticketPayment = (container: Container, apply: boolean, sessionId: string, cartId: string) =>
   checkPayments(container, apply, new Map([[sessionId, ticketOperation(cartId)]]));
 
@@ -120,7 +121,13 @@ export async function setTicketSales(container: Container, eventId: string, open
 
 export type TicketSalesSummary = {
   available: boolean; open: boolean; blocked: string | null; problem: string | null; seats: { total: number; sold: number; held: number; left: number };
-  currency: string; soldCents: number; leftCents: number; sales: TicketSale[];
+  currency: string; soldCents: number; leftCents: number; sales: (TicketSale & { mail: MailSummary[] })[];
+  /** Whether a buyer is emailed about a new purchase and its refunds. */
+  receipts: boolean;
+};
+const mailPayments = async (container: Container, sales: TicketSale[]): Promise<any[]> => {
+  const ids = sales.filter((s) => s.mails && s.paymentId).map((s) => s.paymentId);
+  return ids.length ? container.resolve(Modules.PAYMENT).listPayments({ id: ids }, { take: null, relations: ['captures'] }) : [];
 };
 /** For Admin. Undefined: this store has no ticket checkout and this booking no sale. */
 export async function ticketSalesSummary(container: Container, eventId: string): Promise<(TicketSalesSummary & { inOrders: number }) | undefined> {
@@ -129,10 +136,12 @@ export async function ticketSalesSummary(container: Container, eventId: string):
   if (!now || (!available && !now.sales.sales.length && !now.ticket.salesOpen)) return undefined;
   const { sales, ticket } = now;
   const orders = sales.sales.filter((s) => s.order !== 'none' && !s.settled);
+  const payments = await mailPayments(container, sales.sales);
   return {
     available, open: ticket.salesOpen && now.event.status === 'confirmed', blocked: await saleBlock(container, now), problem: sales.problem,
     seats: { total: ticket.quantity, sold: sales.sold, held: sales.held, left: sales.left }, currency: ticket.currency,
-    soldCents: orders.reduce((sum, s) => sum + s.cents, 0), leftCents: sales.leftCents, sales: sales.sales,
+    soldCents: orders.reduce((sum, s) => sum + s.cents, 0), leftCents: sales.leftCents, receipts: ticketMailSettings(container) !== null,
+    sales: sales.sales.map((s) => ({ ...s, mail: mailSummary(s, payments.find((p: any) => p.id === s.paymentId)) })),
     inOrders: sales.problem ? 0 : orders.filter((s) => s.order === 'placed').reduce((sum, s) => sum + s.seats, 0),
   };
 }
@@ -152,7 +161,7 @@ export async function ticketOffer(container: Container, eventId: string) {
   const open = { left: sales.left + lapsed.reduce((n, s) => n + s.seats, 0), leftCents: sales.leftCents + lapsed.reduce((n, s) => n + s.cents, 0) };
   return {
     eventId: event.id, eventType: event.eventType, start: new Date(event.requestedDate).toISOString(), timeZone: event.timeZone ?? null, currency: ticket.currency,
-    seats: { total: ticket.quantity, left: open.left }, unitCents: cents(ticket.unitPrice), holdMinutes: settings.holdMinutes, simulated: true as const,
+    seats: { total: ticket.quantity, left: open.left }, unitCents: cents(ticket.unitPrice), holdMinutes: settings.holdMinutes, receipts: ticketMailSettings(container) !== null, simulated: true as const,
     quotes: Array.from({ length: open.left }, (_, i) => ({ seats: i + 1, totalCents: quoteSeats(open, cents(ticket.unitPrice), i + 1)!.cents })),
   };
 }
@@ -263,7 +272,7 @@ export async function startCheckout(container: Container, input: StartCheckout):
         };
         // One write: the cart and its lines, at the server's price. It holds the seats from here on
         await container.resolve(Modules.CART).createCarts({
-          id: cartId, currency_code: ticket.currency, email: input.email, sales_channel_id: channel, metadata: { [SALE_KEY]: sale },
+          id: cartId, currency_code: ticket.currency, email: input.email, sales_channel_id: channel, metadata: { [SALE_KEY]: sale, ...(ticketMailSettings(container) ? { [MAIL_MARK]: 1 } : {}) },
           items: quote.lines.map((l) => ({
             title: `${event.eventType} ticket`, product_title: `${event.eventType} ticket`, variant_title: 'Event Ticket', quantity: l.quantity, unit_price: l.unitCents / 100, is_custom_price: true,
             is_tax_inclusive: false, is_discountable: false, requires_shipping: false, product_id: ticket.productId, variant_id: ticket.variantId, variant_sku: ticket.sku,
@@ -379,6 +388,8 @@ export async function checkCheckout(container: Container, cartId: string, abando
         const { payments: [report] } = await ticketPayment(container, true, complete.sessionId, cartId);
         if (!report?.funds || !report.payment || report.problems.some((p) => !['awaiting_capture', 'refund_pending'].includes(p)))
           return view(container, cartId, true);
+        // An email is never a reason to report this payment as unclear
+        await queueTicketMail(container, complete, report).catch((error) => warn('its receipt was not queued', error));
       } catch (error) {
         warn('its payment was not recorded', error);
         return view(container, cartId, true);
@@ -388,6 +399,57 @@ export async function checkCheckout(container: Container, cartId: string, abando
   });
 }
 
+/**
+ * The order of a checkout, its payment just compared with Stripe and recorded here. Null: no order, or no settled answer
+ * that a later try would change. Throws when a later try might. The caller holds the checkout's lock.
+ */
+export async function verifyOrderPayment(container: Container, cartId: string): Promise<{ sale: TicketSale; report: PaymentReport } | null> {
+  const { binding, deleted } = await readCheckout(container, cartId);
+  if (deleted) return null;
+  const find = async () => (await readContext(container, binding.event))?.sales.sales.find((s) => s.cartId === cartId);
+  const before = await find();
+  if (!before?.orderId) return null;
+  if (before.problem || !before.sessionId) throw conflict('This ticket order could not be verified.');
+  const { payments: [report] } = await ticketPayment(container, true, before.sessionId, cartId);
+  const sale = await find();
+  if (!sale || sale.problem || sale.orderId !== before.orderId || sale.paymentId !== before.paymentId || !report?.funds || !report.payment || report.payment !== sale.paymentId ||
+      report.problems.some((p) => !['awaiting_capture', 'refund_pending'].includes(p))) throw conflict('The payment of this ticket order could not be verified.');
+  return { sale, report };
+}
+const catchUpMail = (container: Container, cartId: string) => locked(container, checkoutLock(cartId), async () => {
+  const verified = await verifyOrderPayment(container, cartId);
+  if (verified) await queueTicketMail(container, verified.sale, verified.report);
+}).catch((error) => log(container).warn(`[tickets] checkout ${cartId}: its receipt was not queued: ${(error as Error)?.message}`));
+
+export type MailEvidence = { event: Booking; sale: TicketSale; currency: string; recordedAt: Date };
+// Of a refund that is on its way or not recorded here yet: the capture itself is not in doubt
+const REFUND_NEWS = ['refund_pending', 'refund_not_recorded', 'refund_status_stale', 'failed_refund_recorded'];
+/**
+ * Stripe's own answer, asked again for every try, that this capture or refund is this order's: same store, account,
+ * booking, ticket, checkout, session and payment, and Stripe's original operation. Reads only. Throws otherwise.
+ */
+export async function readMailEvidence(container: Container, mail: TicketMail): Promise<MailEvidence> {
+  const { binding } = await readCheckout(container, mail.cartId);
+  const now = await readContext(container, binding.event);
+  const sale = now?.sales.sales.find((s) => s.cartId === mail.cartId);
+  const settings = paymentSettings(container);
+  const unverified = () => conflict('This ticket payment could not be verified, so its email was not sent.');
+  if (!now || !settings || !sale?.mails || !sale.orderId || sale.displayId === null || sale.problem || !sale.sessionId || sale.paymentId !== mail.paymentId) throw unverified();
+  const { payments: [report] } = await ticketPayment(container, false, sale.sessionId, mail.cartId);
+  if (!report?.funds || !report.intent || report.payment !== mail.paymentId || report.funds.captured !== sale.cents || report.funds.currency !== binding.currency ||
+      report.problems.some((p) => !REFUND_NEWS.includes(p))) throw unverified();
+  const [payment] = await container.resolve(Modules.PAYMENT).listPayments({ id: mail.paymentId }, { take: 1, relations: ['captures', 'refunds'] });
+  let recordedAt = payment.captures[0]?.created_at;
+  if (mail.refundId) {
+    const refund = (await new StripeApi(settings).refunds(report.intent)).find((r) => r.id === mail.refundId);
+    if (refund?.status !== 'succeeded' || refund.amount !== mail.cents || refund.currency !== binding.currency) throw unverified();
+    const key = refund.metadata?.chef_operation ?? `${EXTERNAL_REFUND}${refund.id}`;
+    recordedAt = payment.refunds.find((r: any) => r.idempotency_key === key)?.created_at;
+  } else if (mail.cents !== report.funds.captured || !mail.key.endsWith(`/${report.intent}`)) throw unverified();
+  if (!recordedAt) throw unverified();
+  return { event: now.event, sale, currency: binding.currency, recordedAt: new Date(recordedAt) };
+}
+
 /** Check active sales only. Booking cancellation still verifies settled orders independently with Stripe. */
 export async function checkTicketSales(container: Container, eventId: string): Promise<{ unanswered: number; authorizationHolds: string[] }> {
   const now = await readContext(container, eventId);
@@ -395,7 +457,11 @@ export async function checkTicketSales(container: Container, eventId: string): P
   let unanswered = 0;
   const authorizationHolds: string[] = [];
   for (const sale of now.sales.sales) {
-    if (sale.settled) continue;
+    if (sale.settled) {
+      const [payment] = await mailPayments(container, [sale]);
+      if (mailNeedsCheck(mailSummary(sale, payment))) await catchUpMail(container, sale.cartId!);
+      continue;
+    }
     if (!sale.cartId) {
       unanswered++;
       continue;

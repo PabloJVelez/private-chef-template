@@ -3,7 +3,7 @@ import { medusaFetch } from '../medusa-transport.server';
 
 export type TicketOffer = {
   eventId: string; eventType: string; start: string; timeZone: string | null; currency: string;
-  seats: { total: number; left: number }; unitCents: number; holdMinutes: number; simulated: true;
+  seats: { total: number; left: number }; unitCents: number; holdMinutes: number; receipts?: boolean; simulated: true;
   quotes: { seats: number; totalCents: number }[];
 };
 export type TicketCheckout = {
