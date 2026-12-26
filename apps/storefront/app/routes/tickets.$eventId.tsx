@@ -7,6 +7,7 @@
  * it if it no longer applies.
  */
 import { Button } from '@app/components/common/buttons/Button';
+import { TicketSummary, ticketActionClass } from '@app/components/tickets/TicketSummary';
 import { Container } from '@app/components/common/container/Container';
 import {
   checkTicketCheckout,
@@ -151,60 +152,98 @@ export default function TicketsPage() {
   const about = offer ?? checkout!;
   const chosen = offer?.quotes.find((q) => q.seats === seats) ?? offer?.quotes[0];
 
+  const fieldClass = 'w-full rounded-lg border-primary-300 bg-white px-4 py-3 text-primary-900 hover:border-primary-500 focus:border-primary-700 focus:ring-primary-700';
+
   return (
-    <Container className="py-12 lg:py-16">
-      <div className="mx-auto max-w-2xl">
-      <h1 className="mb-2 font-italiana text-4xl text-primary-900">Event tickets</h1>
-      <p className="mb-1 text-lg">{about.eventType.replace(/_/g, ' ')}</p>
-      <p className="mb-6 text-primary-600">{when(about.start, about.timeZone)}</p>
-      <p role="note" className="mb-6 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
-        Test checkout. Payments are simulated: do not enter card details anywhere, and nothing is charged.
-      </p>
-      {result?.error && <p role="alert" className="mb-6 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-800">{result.error}</p>}
+    <Container className="py-8 text-primary-900 md:py-12 lg:py-16">
+      <div className="mx-auto max-w-xl space-y-6">
+        <header className="text-center">
+          <h1 className="mb-4 font-italiana text-4xl md:text-5xl">Event tickets</h1>
+          <p className="break-words text-lg font-semibold">{about.eventType.replace(/_/g, ' ')}</p>
+          <p className="text-primary-600">{when(about.start, about.timeZone)}</p>
+        </header>
+        <p role="note" className="rounded-lg border border-primary-200 bg-primary-50 p-4 text-sm text-primary-800">
+          <strong>Test checkout.</strong> Payments are simulated: do not enter card details anywhere, and nothing is charged.
+        </p>
+        {result?.error && (
+          <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-800">{result.error}</p>
+        )}
 
-      {checkout && (
-        <section aria-label="Your tickets" aria-live="polite" className="mb-8 space-y-3 rounded border border-primary-200 p-5">
-          <h2 className="text-2xl">{STATE[checkout.state].title}</h2>
-          <p>{STATE[checkout.state].text}</p>
-          <p>
-            {checkout.seats} {checkout.seats === 1 ? 'seat' : 'seats'}, <strong>{money(checkout.totalCents, checkout.currency)}</strong>
-            {checkout.reference ? <> · Order #{checkout.reference}</> : null}
-          </p>
-          <Form method="post" className="flex flex-wrap gap-3">
-            {CHECKABLE.includes(checkout.state) && <Button type="submit" name="intent" value="check" disabled={busy}>{busy ? 'Checking…' : 'Check payment'}</Button>}
-            {(checkout.state === 'awaiting_payment' || checkout.state === 'payment_unavailable') && (
-              <Button type="submit" name="intent" value="abandon" disabled={busy}>Give up these seats</Button>
-            )}
-            {checkout.ordered && !CHECKABLE.includes(checkout.state) && <Button type="submit" name="intent" value="forget" disabled={busy}>Buy more seats</Button>}
+        {checkout && (
+          <section aria-label="Your tickets" aria-live="polite" className="space-y-4 rounded-lg border border-primary-200 bg-white p-5 sm:p-6">
+            <div>
+              <h2 className="mb-1 text-xl font-semibold">{STATE[checkout.state].title}</h2>
+              <p className="text-primary-600">{STATE[checkout.state].text}</p>
+            </div>
+            <TicketSummary>
+              <p className="flex flex-wrap items-baseline justify-between gap-2">
+                <span>{checkout.seats} {checkout.seats === 1 ? 'seat' : 'seats'}</span>
+                <strong className="text-xl">{money(checkout.totalCents, checkout.currency)}</strong>
+              </p>
+              {checkout.reference ? <p>Order #{checkout.reference}</p> : null}
+            </TicketSummary>
+            <Form method="post" className="space-y-3">
+              {CHECKABLE.includes(checkout.state) && (
+                <Button type="submit" name="intent" value="check" variant="primary" size="lg" className={ticketActionClass} disabled={busy}>
+                  {busy ? 'Checking…' : 'Check payment'}
+                </Button>
+              )}
+              {(checkout.state === 'awaiting_payment' || checkout.state === 'payment_unavailable') && (
+                <Button type="submit" name="intent" value="abandon" className="w-full !rounded-lg" disabled={busy}>
+                  Give up these seats
+                </Button>
+              )}
+              {checkout.ordered && !CHECKABLE.includes(checkout.state) && (
+                <Button type="submit" name="intent" value="forget" variant="primary" size="lg" className={ticketActionClass} disabled={busy}>
+                  Buy more seats
+                </Button>
+              )}
+            </Form>
+          </section>
+        )}
+
+        {offer && offer.seats.left === 0 && (
+          <p className="rounded-lg border border-primary-200 bg-white p-5 text-center font-semibold">No seats are left.</p>
+        )}
+        {offer && chosen && (
+          <Form method="post" className="space-y-5 rounded-lg border border-primary-200 bg-white p-5 sm:p-6">
+            <input type="hidden" name="requestKey" value={requestKey} />
+            {offer.quotes.map((q) => <input key={q.seats} type="hidden" name={`total-${q.seats}`} value={q.totalCents} />)}
+            <noscript><style>{'[data-scripted]{display:none}'}</style></noscript>
+            <TicketSummary>
+              <p className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <span>Seats left</span>
+                <strong>{offer.seats.left} of {offer.seats.total}</strong>
+              </p>
+              <p className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <span>Price per seat</span>
+                <strong>{money(offer.unitCents, offer.currency)}</strong>
+              </p>
+              <div data-scripted className="border-t border-accent-200 pt-3" aria-live="polite">
+                <p className="flex flex-wrap items-baseline justify-between gap-x-3 text-lg font-semibold">
+                  Total: <strong className="text-xl">{money(chosen.totalCents, offer.currency)}</strong>
+                </p>
+                {chosen.totalCents !== chosen.seats * offer.unitCents && (
+                  <p className="mt-2 text-sm">The last seats include the {money(chosen.totalCents - chosen.seats * offer.unitCents, offer.currency)} that did not divide evenly.</p>
+                )}
+              </div>
+            </TicketSummary>
+            <label className="block">
+              <span className="mb-1 block font-medium text-primary-700">Seats</span>
+              <select ref={select} name="seats" value={chosen.seats} onChange={(e) => setSeats(Number(e.target.value))} className={`${fieldClass} pr-9 font-semibold`}>
+                {offer.quotes.map((q) => <option key={q.seats} value={q.seats}>{`${q.seats} ${q.seats === 1 ? 'seat' : 'seats'}, ${money(q.totalCents, offer.currency)}`}</option>)}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block font-medium text-primary-700">Email</span>
+              <input name="email" type="email" required maxLength={254} autoComplete="email" className={fieldClass} />
+            </label>
+            <Button type="submit" name="intent" value="start" variant="primary" size="lg" className={ticketActionClass} disabled={busy}>
+              {busy ? 'Holding seats…' : 'Hold these seats'}
+            </Button>
+            <p className="text-sm text-primary-600">Your seats are held for {offer.holdMinutes} minutes. {offer.receipts ? 'A test receipt is emailed to this address after payment.' : 'No email is sent.'}</p>
           </Form>
-        </section>
-      )}
-
-      {offer && offer.seats.left === 0 && <p>No seats are left.</p>}
-      {offer && chosen && (
-        <Form method="post" className="space-y-5">
-          <p>{offer.seats.left} of {offer.seats.total} seats left. {money(offer.unitCents, offer.currency)} each.</p>
-          <input type="hidden" name="requestKey" value={requestKey} />
-          {offer.quotes.map((q) => <input key={q.seats} type="hidden" name={`total-${q.seats}`} value={q.totalCents} />)}
-          <label className="block">
-            <span className="mb-1 block">Seats</span>
-            <select ref={select} name="seats" value={chosen.seats} onChange={(e) => setSeats(Number(e.target.value))} className="w-full rounded border border-gray-300 p-2">
-              {offer.quotes.map((q) => <option key={q.seats} value={q.seats}>{`${q.seats} ${q.seats === 1 ? 'seat' : 'seats'}, ${money(q.totalCents, offer.currency)}`}</option>)}
-            </select>
-          </label>
-          <label className="block">
-            <span className="mb-1 block">Email</span>
-            <input name="email" type="email" required maxLength={254} autoComplete="email" className="w-full rounded border border-gray-300 p-2" />
-          </label>
-          <noscript><style>{'[data-scripted]{display:none}'}</style></noscript>
-          <p className="text-lg" data-scripted>Total: <strong>{money(chosen.totalCents, offer.currency)}</strong></p>
-          {chosen.totalCents !== chosen.seats * offer.unitCents && (
-            <p className="text-sm text-primary-600" data-scripted>The last seats include the {money(chosen.totalCents - chosen.seats * offer.unitCents, offer.currency)} that did not divide evenly.</p>
-          )}
-          <Button type="submit" name="intent" value="start" variant="primary" disabled={busy}>{busy ? 'Holding seats…' : 'Hold these seats'}</Button>
-          <p className="text-sm text-primary-600">Your seats are held for {offer.holdMinutes} minutes. {offer.receipts ? 'A test receipt is emailed to this address after payment.' : 'No email is sent.'}</p>
-        </Form>
-      )}
+        )}
       </div>
     </Container>
   );
