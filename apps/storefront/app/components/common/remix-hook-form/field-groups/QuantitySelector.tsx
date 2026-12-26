@@ -1,6 +1,6 @@
 import { StoreProductVariant } from '@medusajs/types';
 import clsx from 'clsx';
-import { FC } from 'react';
+import { type FC, useId } from 'react';
 import { Controller } from 'react-hook-form';
 import { useRemixFormContext } from 'remix-hook-form';
 
@@ -24,6 +24,7 @@ export const QuantitySelector: FC<QuantitySelectorProps> = ({
   customInventoryQuantity,
 }) => {
   const formContext = useRemixFormContext();
+  const quantityId = useId();
 
   if (!formContext) {
     console.error('QuantitySelector must be used within a RemixFormProvider');
@@ -62,38 +63,36 @@ export const QuantitySelector: FC<QuantitySelectorProps> = ({
       name="quantity"
       control={control}
       render={({ field }) => (
-        <div className={clsx('w-full', className)}>
-          <label htmlFor="quantity" className="sr-only">
+        <div className={clsx('relative w-full', className)}>
+          <label htmlFor={quantityId} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 font-medium text-primary-600">
             Quantity
           </label>
-          <div className="relative">
-            <span className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-600 font-medium">Tickets</span>
-            <select
-              {...field}
-              className="focus:border-orange-500 focus:ring-orange-500 !h-14 !w-full rounded-xl border-2 border-gray-200 pl-20 pr-4 text-lg font-semibold bg-white shadow-sm hover:border-orange-300 transition-colors"
-              value={String(
-                optionsArray.some((o) => o.value === Number(field.value))
-                  ? field.value
-                  : optionsArray[0]?.value ?? 1,
-              )}
-              onChange={(e) => {
-                const value = parseInt(e.target.value, 10);
-                field.onChange(value);
-                onChange?.(value);
-              }}
-              disabled={optionsArray.length === 0}
-            >
-              {optionsArray.length === 0 ? (
-                <option value="">No tickets available</option>
-              ) : (
-                optionsArray.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label} {option.value === 1 ? 'Ticket' : 'Tickets'}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
+          <select
+            {...field}
+            id={quantityId}
+            className="h-14 w-full rounded-lg border-primary-300 bg-white pl-24 pr-9 font-semibold text-primary-900 transition-colors hover:border-primary-500 focus:border-primary-700 focus:ring-primary-700"
+            value={String(
+              optionsArray.some((o) => o.value === Number(field.value))
+                ? field.value
+                : optionsArray[0]?.value ?? 1,
+            )}
+            onChange={(e) => {
+              const value = parseInt(e.target.value, 10);
+              field.onChange(value);
+              onChange?.(value);
+            }}
+            disabled={optionsArray.length === 0}
+          >
+            {optionsArray.length === 0 ? (
+              <option value="">No tickets available</option>
+            ) : (
+              optionsArray.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label} {option.value === 1 ? 'Ticket' : 'Tickets'}
+                </option>
+              ))
+            )}
+          </select>
         </div>
       )}
     />
