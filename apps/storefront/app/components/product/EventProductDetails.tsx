@@ -107,6 +107,7 @@ function InitializeEventCartForm({
               variant={eventVariant}
               customInventoryQuantity={inventoryQuantity}
               minQuantity={ticketMinQuantity}
+              formatQuantity={(count) => `${count} ${count === 1 ? 'Ticket' : 'Tickets'}`}
             />
           )}
 

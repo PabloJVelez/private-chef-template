@@ -175,9 +175,9 @@ export default function TicketsPage() {
               <h2 className="mb-1 text-xl font-semibold">{STATE[checkout.state].title}</h2>
               <p className="text-primary-600">{STATE[checkout.state].text}</p>
             </div>
-            <TicketSummary>
+            <TicketSummary label={checkout.state === 'released' ? 'Released seats' : 'Ticket summary'}>
               <p className="flex flex-wrap items-baseline justify-between gap-2">
-                <span>{checkout.seats} {checkout.seats === 1 ? 'seat' : 'seats'}</span>
+                <span>{checkout.seats} {checkout.seats === 1 ? 'seat' : 'seats'}{checkout.state === 'released' && ' released'}</span>
                 <strong className="text-xl">{money(checkout.totalCents, checkout.currency)}</strong>
               </p>
               {checkout.reference ? <p>Order #{checkout.reference}</p> : null}
@@ -210,7 +210,7 @@ export default function TicketsPage() {
             <input type="hidden" name="requestKey" value={requestKey} />
             {offer.quotes.map((q) => <input key={q.seats} type="hidden" name={`total-${q.seats}`} value={q.totalCents} />)}
             <noscript><style>{'[data-scripted]{display:none}'}</style></noscript>
-            <TicketSummary>
+            <TicketSummary label="Current quote">
               <p className="flex flex-wrap items-baseline justify-between gap-x-3">
                 <span>Seats left</span>
                 <strong>{offer.seats.left} of {offer.seats.total}</strong>

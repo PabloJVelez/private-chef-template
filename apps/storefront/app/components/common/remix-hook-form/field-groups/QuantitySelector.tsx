@@ -9,6 +9,7 @@ interface QuantitySelectorProps {
   maxInventory?: number;
   /** Lowest selectable quantity (default 1). Options run from this value up to available inventory. */
   minQuantity?: number;
+  formatQuantity?: (value: number) => string;
   className?: string;
   formId?: string;
   onChange?: (quantity: number) => void;
@@ -20,6 +21,7 @@ export const QuantitySelector: FC<QuantitySelectorProps> = ({
   variant,
   maxInventory = 10,
   minQuantity = 1,
+  formatQuantity = String,
   onChange,
   customInventoryQuantity,
 }) => {
@@ -53,7 +55,7 @@ export const QuantitySelector: FC<QuantitySelectorProps> = ({
   const optionsArray = Array.from({ length: optionCount }, (_, index) => {
     const value = safeMin + index
     return {
-      label: `${value}`,
+      label: formatQuantity(value),
       value,
     }
   })
@@ -63,14 +65,14 @@ export const QuantitySelector: FC<QuantitySelectorProps> = ({
       name="quantity"
       control={control}
       render={({ field }) => (
-        <div className={clsx('relative w-full', className)}>
-          <label htmlFor={quantityId} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 font-medium text-primary-600">
+        <div className={clsx('min-w-0 w-full', className)}>
+          <label htmlFor={quantityId} className="mb-1 block font-medium text-primary-700">
             Quantity
           </label>
           <select
             {...field}
             id={quantityId}
-            className="h-14 w-full rounded-lg border-primary-300 bg-white pl-24 pr-9 font-semibold text-primary-900 transition-colors hover:border-primary-500 focus:border-primary-700 focus:ring-primary-700"
+            className="h-12 w-full rounded-lg border-primary-300 bg-white pl-4 pr-9 font-semibold text-primary-900 transition-colors hover:border-primary-500 focus:border-primary-700 focus:ring-primary-700"
             value={String(
               optionsArray.some((o) => o.value === Number(field.value))
                 ? field.value
@@ -84,11 +86,11 @@ export const QuantitySelector: FC<QuantitySelectorProps> = ({
             disabled={optionsArray.length === 0}
           >
             {optionsArray.length === 0 ? (
-              <option value="">No tickets available</option>
+              <option value="">Unavailable</option>
             ) : (
               optionsArray.map((option) => (
                 <option key={option.value} value={option.value}>
-                  {option.label} {option.value === 1 ? 'Ticket' : 'Tickets'}
+                  {option.label}
                 </option>
               ))
             )}
