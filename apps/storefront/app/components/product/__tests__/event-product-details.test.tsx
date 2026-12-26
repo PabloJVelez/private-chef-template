@@ -53,6 +53,8 @@ test('event details stay separate from the location and selected tickets reach t
   expect(screen.getByText('8 remaining')).toBeTruthy();
   expect(screen.queryByText(/Due Now/i)).toBeNull();
   expect(quantity.options.length).toBe(8);
+  expect(quantity.options[0].label).toBe('1 Ticket');
+  expect(quantity.options[3].label).toBe('4 Tickets');
   fireEvent.change(quantity, { target: { value: '4' } });
   const button = screen.getByRole('button', { name: 'Purchase Tickets' });
   expect(button.form.getAttribute('action')).toBe('/api/events/dinner/initialize-cart');
