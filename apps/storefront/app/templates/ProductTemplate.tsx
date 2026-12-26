@@ -401,7 +401,7 @@ export const ProductTemplate = ({ product, reviewsCount, reviewStats }: ProductT
                           )}
 
                           <div className="my-2 flex flex-col gap-2">
-                            <div className="flex items-center gap-4 py-2">
+                            <div className="flex items-end gap-4 py-2">
                               {!soldOut && <QuantitySelector variant={selectedVariant} />}
                               <div className="flex-1">
                                 {!soldOut ? (
