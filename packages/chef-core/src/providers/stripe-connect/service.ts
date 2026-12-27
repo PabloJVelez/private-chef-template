@@ -101,7 +101,7 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
   /** A lost create can leave no session, or an empty shell if workerd stopped before saving the result. */
   private async recoverCreate(pi: Intent, sessionId: string, collection: string): Promise<Intent> {
     const oldId = pi.metadata.session_id;
-    if (!oldId || pi.livemode !== false || pi.metadata.chef_store !== this.settings.store ||
+    if (!oldId || pi.livemode !== (this.settings.mode === 'live') || pi.metadata?.chef_mode !== this.settings.mode || pi.metadata.chef_store !== this.settings.store ||
         pi.metadata.chef_collection !== collection || pi.status !== 'requires_payment_method' ||
         pi.amount_received !== 0 || pi.amount_capturable !== 0) {
       throw conflict('This payment already belongs to another session or cannot be safely resumed.');
@@ -141,9 +141,9 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
         if (!pi) {
           try {
             pi = await this.stripe.create(operation, {
-              amount, currency, capture_method: this.settings.captureMethod, automatic_payment_methods: { enabled: true },
+              amount, currency, capture_method: this.settings.captureMethod, ...(this.settings.mode ? { payment_method_types: ['card'] } : { automatic_payment_methods: { enabled: true } }),
               ...(fee ? { application_fee_amount: fee } : {}),
-              metadata: { chef_store: this.settings.store, chef_collection: collection, chef_operation: operation, session_id: sessionId, fee_basis: basis },
+              metadata: { chef_mode: this.settings.mode, chef_store: this.settings.store, chef_collection: collection, chef_operation: operation, session_id: sessionId, fee_basis: basis },
             });
           } catch (err) {
             // Unanswered, or this key already made a payment for an earlier session: Stripe's list settles which
@@ -359,7 +359,7 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
     }
     const ignore: WebhookActionResult = { action: PaymentActions.NOT_SUPPORTED };
     const event = parseEvent(raw);
-    if (!event || event.account !== this.settings.account || event.livemode !== false || !event.type.startsWith('payment_intent.')) return ignore;
+    if (!event || event.account !== this.settings.account || event.livemode !== (this.settings.mode === 'live') || !event.type.startsWith('payment_intent.')) return ignore;
     let pi: Intent;
     try {
       pi = await this.stripe.retrieve(String(event.data.object.id));
@@ -367,7 +367,7 @@ export class StripeConnectProviderService extends AbstractPaymentProvider<ChefPa
       throw failure(err, 'has this payment');
     }
     const session_id = pi.metadata?.session_id;
-    if (pi.livemode !== false || pi.metadata?.chef_store !== this.settings.store || !session_id) return ignore;
+    if (pi.livemode !== (this.settings.mode === 'live') || pi.metadata?.chef_mode !== this.settings.mode || pi.metadata?.chef_store !== this.settings.store || !session_id) return ignore;
     // Medusa's process-payment workflow selects by session alone. Validate both local records
     // before handing it an action: otherwise a stale reference can capture a different payment.
     const session = await this.session(session_id);

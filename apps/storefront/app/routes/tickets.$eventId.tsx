@@ -1,6 +1,6 @@
 /**
- * Phase 5.2D: the unlisted page of one booking's tickets. 404 unless its chef opened the test checkout. No card can be
- * entered: the payment is simulated outside this page, and "Check payment" asks what became of it.
+ * Unlisted checkout for one booking. Stripe Elements loads only for a verified, active Stripe hold.
+ * Check payment reads the provider via Medusa. Browser responses never mark orders paid.
  *
  * The browser gets a random key before it sends anything, in an HttpOnly cookie, and the store finds the checkout by it:
  * a closed tab or a lost answer comes back to the same checkout. The total sent is the one shown, and the store refuses
@@ -11,6 +11,7 @@ import { TicketSummary, ticketActionClass } from '@app/components/tickets/Ticket
 import { Container } from '@app/components/common/container/Container';
 import {
   checkTicketCheckout,
+  prepareStripeHold,
   fetchTicketCheckout,
   fetchTicketOffer,
   startTicketCheckout,
@@ -18,9 +19,9 @@ import {
   type TicketCheckout,
 } from '@libs/util/server/data/ticket-checkout.server';
 import { isMedusaTransportError } from '@libs/util/server/medusa-transport.server';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from 'react-router';
-import { createCookie, data, Form, redirect, useActionData, useLoaderData, useNavigation } from 'react-router';
+import { createCookie, data, Form, redirect, useActionData, useFetcher, useLoaderData, useNavigation, useSubmit } from 'react-router';
 
 // Not limited to this page's path: the router reads its data from `<page>.data`, which such a cookie does not reach
 const cookieFor = (eventId: string, request: Request) =>
@@ -44,7 +45,8 @@ function attemptFor(key: string, checkout: TicketCheckout): Attempt {
     ? { key, caution: checkout.state, ordered: checkout.ordered } : { key };
 }
 const notFound = () => new Response('Not found', { status: 404 });
-const PRIVATE = { 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' };
+const StripeTicketPayment = lazy(() => import('@app/components/tickets/StripeTicketPayment'));
+const PRIVATE = { 'referrer-policy': 'no-referrer', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' };
 
 export const meta: MetaFunction = () => [{ title: 'Event tickets' }, { name: 'robots', content: 'noindex, nofollow' }];
 export const headers = () => PRIVATE;
@@ -88,6 +90,16 @@ export const action = async ({ request, context, params }: ActionFunctionArgs) =
   const here = `/tickets/${eventId}`;
   try {
     const attempt = await readAttempt(cookie, request);
+    if (intent === 'stripe') {
+      // Do not serve credentials in GET responses or on a stale tab's new checkout.
+      if (!attempt || attempt.key !== form.get('requestKey') || attempt.caution ||
+          (request.headers.has('origin') && request.headers.get('origin') !== new URL(request.url).origin)) {
+        return data({ error: 'Reload this page to check your current hold.' }, { status: 409, headers: PRIVATE });
+      }
+      const stripe = await prepareStripeHold(context, eventId, attempt.key);
+      if (!stripe) return data({ error: 'Check your payment or reload your hold.' }, { status: 409, headers: PRIVATE });
+      return data({ stripe }, { headers: PRIVATE });
+    }
     if (intent === 'start') {
       const seats = Number(form.get('seats'));
       const quoted = Number(form.get(`total-${seats}`));
@@ -114,6 +126,7 @@ export const action = async ({ request, context, params }: ActionFunctionArgs) =
     return data({ error: 'This checkout was not found in this browser.' }, { status: 400 });
   } catch (error) {
     if (error instanceof Response) throw error;
+    if (intent === 'stripe') return data({ error: 'Unable to open card payment. Check your payment or seat hold.' }, { status: 409, headers: PRIVATE });
     if (error instanceof TicketCheckoutRefused) return data({ error: error.message }, { status: 409 });
     if (isMedusaTransportError(error)) throw unavailable(error);
     console.error('Ticket checkout failed:', (error as Error)?.message);
@@ -143,8 +156,14 @@ const CHECKABLE = ['awaiting_payment', 'payment_unavailable', 'processing', 'unr
 
 export default function TicketsPage() {
   const { offer, checkout, requestKey } = useLoaderData<typeof loader>();
-  const result = useActionData<typeof action>();
-  const busy = useNavigation().state !== 'idle';
+  const result = useActionData<{ error?: string }>();
+  const payment = useFetcher<{ stripe?: import('@libs/util/server/data/ticket-checkout.server').StripeHold; error?: string }>();
+  const submit = useSubmit();
+  const [confirming, setConfirming] = useState(false);
+  const stripe = payment.data?.stripe;
+  const current = checkout && stripe && stripe.cartId === checkout.id && stripe.amount === checkout.totalCents &&
+    stripe.mode === checkout.stripeMode && stripe.currency === checkout.currency ? stripe : null;
+  const busy = useNavigation().state !== 'idle' || payment.state !== 'idle' || confirming;
   const [seats, setSeats] = useState(1);
   // A choice made before the scripts loaded is already in the form: the total shown has to follow it
   const select = useRef<HTMLSelectElement>(null);
@@ -162,9 +181,10 @@ export default function TicketsPage() {
           <p className="break-words text-lg font-semibold">{about.eventType.replace(/_/g, ' ')}</p>
           <p className="text-primary-600">{when(about.start, about.timeZone)}</p>
         </header>
-        <p role="note" className="rounded-lg border border-primary-200 bg-primary-50 p-4 text-sm text-primary-800">
-          <strong>Test checkout.</strong> Payments are simulated: do not enter card details anywhere, and nothing is charged.
-        </p>
+        {about.stripeMode !== 'live' && <p role="note"  className="rounded-lg border border-primary-200 bg-primary-50 p-4 text-sm text-primary-800">
+          {about.stripeMode === 'test' ? <><strong>Stripe sandbox.</strong> Use a Stripe test card only. No real money moves.</> :
+            <><strong>Test checkout.</strong> Payments are simulated: do not enter card details anywhere, and nothing is charged.</>}
+        </p>}
         {result?.error && (
           <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-800">{result.error}</p>
         )}
@@ -182,6 +202,22 @@ export default function TicketsPage() {
               </p>
               {checkout.reference ? <p>Order #{checkout.reference}</p> : null}
             </TicketSummary>
+            {checkout.stripeMode && checkout.state === 'awaiting_payment' && !checkout.ordered && (
+              current ? (
+                <Suspense fallback={<p>Loading secure payment…</p>}>
+                  <StripeTicketPayment key={current.cartId} hold={current} amount={money(checkout.totalCents, checkout.currency)}
+                    busy={busy} setConfirming={setConfirming} onCheck={() => submit({ intent: 'check' }, { method: 'post' })} />
+                </Suspense>
+              ) : (
+                <payment.Form method="post">
+                  <input name="requestKey" type="hidden" value={requestKey} />
+                  <Button type="submit" name="intent" value="stripe" variant="primary" size="lg" className={ticketActionClass} disabled={busy}>
+                    {payment.state !== 'idle' ? 'Opening secure payment…' : 'Continue to Stripe'}
+                  </Button>
+                  {payment.data?.error && <p role="alert">{payment.data.error}</p>}
+                </payment.Form>
+              )
+            )}
             <Form method="post" className="space-y-3">
               {CHECKABLE.includes(checkout.state) && (
                 <Button type="submit" name="intent" value="check" variant="primary" size="lg" className={ticketActionClass} disabled={busy}>
@@ -241,7 +277,7 @@ export default function TicketsPage() {
             <Button type="submit" name="intent" value="start" variant="primary" size="lg" className={ticketActionClass} disabled={busy}>
               {busy ? 'Holding seats…' : 'Hold these seats'}
             </Button>
-            <p className="text-sm text-primary-600">Your seats are held for {offer.holdMinutes} minutes. {offer.receipts ? 'A test receipt is emailed to this address after payment.' : 'No email is sent.'}</p>
+            <p className="text-sm text-primary-600">Your seats are held for {offer.holdMinutes} minutes. {offer.receipts ? (offer.stripeMode === 'live' ? 'A receipt will be emailed after payment.' : 'A test receipt is emailed to this address after payment.') : 'No email is sent.'}</p>
           </Form>
         )}
       </div>

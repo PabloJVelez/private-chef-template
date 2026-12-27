@@ -3,12 +3,12 @@ import { medusaFetch } from '../medusa-transport.server';
 
 export type TicketOffer = {
   eventId: string; eventType: string; start: string; timeZone: string | null; currency: string;
-  seats: { total: number; left: number }; unitCents: number; holdMinutes: number; receipts?: boolean; simulated: true;
+  seats: { total: number; left: number }; unitCents: number; holdMinutes: number; receipts?: boolean; simulated: boolean; stripeMode?: 'test' | 'live';
   quotes: { seats: number; totalCents: number }[];
 };
 export type TicketCheckout = {
   id: string; eventId: string; ordered: boolean; reference: number | null; seats: number; totalCents: number; currency: string;
-  eventType: string; start: string; timeZone: string | null; expiresAt: string | null; simulated: true;
+  eventType: string; start: string; timeZone: string | null; expiresAt: string | null; simulated: boolean; stripeMode?: 'test' | 'live';
   state: 'awaiting_payment' | 'payment_unavailable' | 'processing' | 'authorized' | 'paid' | 'partially_refunded' | 'refund_pending' | 'refunded' | 'cancelled' | 'released' | 'unresolved';
 };
 /** The store answered and refused: its message is for the guest. */
@@ -24,6 +24,13 @@ async function call<T>(context: unknown, path: string, body?: object): Promise<T
   }
   return (await res.json()) as T;
 }
+
+export type StripeHold = {
+  publicKey: string; account: string; clientSecret: string; mode: 'test' | 'live';
+  expiresAt: string; cartId: string; amount: number; currency: string;
+};
+export const prepareStripeHold = async (context: unknown, eventId: string, requestKey: string) =>
+  (await call<{ stripe: StripeHold }>(context, '/store/ticket-checkouts/stripe-session', { eventId, requestKey }))?.stripe;
 
 export const fetchTicketOffer = async (context: unknown, eventId: string) =>
   (await call<{ offer: TicketOffer }>(context, `/store/ticket-sales/${encodeURIComponent(eventId)}`))?.offer ?? null;

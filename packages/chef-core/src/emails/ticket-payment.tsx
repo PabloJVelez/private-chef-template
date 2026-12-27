@@ -11,6 +11,7 @@ import { TransactionalEmailLayout } from "./transactional-email-layout"
 import { layoutStyles } from "./transactional-email-layout-styles"
 
 export type TicketPaymentEmailProps = {
+  stripeMode?: "test" | "live"
   kind: "receipt" | "refund"
   to: string
   order: { reference: string; tickets: number }
@@ -35,12 +36,13 @@ const line = (label: string, value: string, total = false) => (
   </Row>
 )
 
-export function ticketPaymentEmail({ kind, to, order, event, amount, charged, recorded, brand, year }: TicketPaymentEmailProps) {
+export function ticketPaymentEmail({ stripeMode, kind, to, order, event, amount, charged, recorded, brand, year }: TicketPaymentEmailProps) {
   const refund = kind === "refund"
+  const notice = stripeMode === "live" ? "" : stripeMode === "test" ? "Stripe sandbox" : "Simulated"
   const tickets = `${order.tickets} ${order.tickets === 1 ? "ticket" : "tickets"}`
   return (
     <TransactionalEmailLayout
-      preview={refund ? `Simulated refund of ${amount} for order ${order.reference}` : `Simulated receipt for order ${order.reference}`}
+      preview={((notice ? notice + " " : "") + (refund ? `refund of ${amount}` : "receipt") + " for order " + order.reference)}
       brandName={brand.name}
       headerLabel={refund ? "REFUND" : "RECEIPT"}
       billToContent={
@@ -53,11 +55,11 @@ export function ticketPaymentEmail({ kind, to, order, event, amount, charged, re
         <>
           <Text style={layoutStyles.metaText}>Order {order.reference}</Text>
           <Text style={layoutStyles.metaText}>Recorded: {recorded}</Text>
-          <Text style={{ ...layoutStyles.metaText, margin: 0 }}>Status: {refund ? "REFUNDED" : "PAID"} (SIMULATED)</Text>
+          <Text style={{ ...layoutStyles.metaText, margin: 0 }}>Status: {refund ? "REFUNDED" : "PAID"}{notice ? " (" + notice.toUpperCase() + ")" : ""}</Text>
         </>
       }
       thankYouText={refund ? "This refund goes to the payment method used for the order." : "Thank you for your order."}
-      customNotes="This is a test. The payment was simulated, and no real money moved."
+      customNotes={stripeMode === "live" ? undefined : stripeMode === "test" ? "This is a Stripe sandbox payment. No real money moved." : "This is a test. The payment was simulated, and no real money moved."}
       brandContact={brand}
       year={year}
     >

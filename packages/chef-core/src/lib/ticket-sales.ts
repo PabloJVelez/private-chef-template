@@ -21,7 +21,7 @@ type Container = { resolve: (key: string) => any };
 
 export type SaleLine = { quantity: number; unitCents: number };
 export type SaleBinding = {
-  version: 1; tenant: string; account: string; event: string; acceptance: string; reservation: string; product: string; variant: string;
+  version: 1; stripe_mode?: 'test' | 'live'; tenant: string; account: string; event: string; acceptance: string; reservation: string; product: string; variant: string;
   cart: string; request: string; seats: number; cents: number; currency: string; expires_at: string;
 };
 /** Of the payment, whatever the order says. `none`: no payment was started. */
@@ -107,7 +107,7 @@ function mismatch(container: Container, ticket: BookingTicketRecord, event: Acce
     return 'its checkout identity or currency was changed';
   if (sale.tenant !== ticketSettings(container)?.tenant || sale.event !== event.id || sale.acceptance !== event.acceptanceExecution || sale.reservation !== event.acceptanceExecution ||
     sale.product !== ticket.productId || sale.variant !== ticket.variantId || sale.currency !== ticket.currency || (cartId && sale.cart !== cartId)) return 'it belongs to another booking or acceptance';
-  if (account && sale.account !== account) return 'it was started on another payment account';
+  if (account && (sale.account !== account || sale.stripe_mode !== paymentSettings(container)?.mode)) return 'it was started on another payment account';
   const items = row.items ?? [];
   // Medusa writes each refund of an order as a credit line, which lowers its total. Nothing else may
   const credited = (row.credit_lines ?? []).reduce((sum: number, l: any) => sum + cents(l.amount), 0);
@@ -118,7 +118,7 @@ function mismatch(container: Container, ticket: BookingTicketRecord, event: Acce
 }
 
 const BINDING_FIELDS: (keyof SaleBinding)[] = [
-  'version', 'tenant', 'account', 'event', 'acceptance', 'reservation', 'product', 'variant', 'cart', 'request', 'seats', 'cents', 'currency', 'expires_at',
+  'version', 'stripe_mode', 'tenant', 'account', 'event', 'acceptance', 'reservation', 'product', 'variant', 'cart', 'request', 'seats', 'cents', 'currency', 'expires_at',
 ];
 const matches = (sale: SaleBinding, other: SaleBinding | null) => other && BINDING_FIELDS.every((key) => sale[key] === other[key]);
 const LINK_CONFLICT = 'its order, checkout and payment records do not agree';
@@ -167,7 +167,7 @@ function paymentProblem(sale: SaleBinding, cart: any, links: Awaited<ReturnType<
   if (sessions.some((s: any) => !sameCollection(s)) || payments.length > 1) return LINK_CONFLICT;
   if (!session?.data?.id) return order || payments.length ? LINK_CONFLICT : null;
   const sameIntent = (data: any) => data?.id === session.data.id && data.session_id === session.id && data.store === sale.tenant &&
-    data.connected_account_id === sale.account && data.amount === sale.cents && data.currency === sale.currency;
+    data.connected_account_id === sale.account && data.stripe_mode === sale.stripe_mode && data.amount === sale.cents && data.currency === sale.currency;
   if (sessions.length !== 1 || !sameIntent(session.data)) return LINK_CONFLICT;
   const [payment] = payments;
   return payment && (!sameCollection(payment) || payment.payment_session_id !== session.id || !sameIntent(payment.data)) ? LINK_CONFLICT : null;

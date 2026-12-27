@@ -1,5 +1,5 @@
 /**
- * Phase 5.2D: the isolated ticket checkout. Off unless the app sets `chefTickets.checkout`, which has fixture terms only,
+ * Phase 5.2D: the isolated ticket checkout. Off unless the app sets `chefTickets.checkout`, with matching payment mode,
  * and has payment settings. Even then nothing sells until a chef opens one booking's sales.
  *
  * The product stays what the acceptance made: a draft in no sales channel. No ordinary cart can hold it (guards in
@@ -16,6 +16,7 @@
  * cart, so a retry finds what the first try made. An order that Medusa kept without its links (killed in between) is
  * found by the cart named in its binding, and finished instead of being made again.
  */
+import { matchesRegistration } from './payments/connect';
 import type { ILockingModule } from '@medusajs/framework/types';
 import { ContainerRegistrationKeys, MedusaError, Modules } from '@medusajs/framework/utils';
 import { cancelOrderWorkflow, completeCartWorkflowId, refundPaymentWorkflow } from '@medusajs/medusa/core-flows';
@@ -56,7 +57,9 @@ export const QUOTE_CHANGED = 'The tickets left or their price changed. Review th
 export function checkoutSettings(container: Container) {
   const tickets = ticketSettings(container);
   const payments = paymentSettings(container);
-  return tickets?.enabled && tickets.checkout?.mode === 'fixture' && payments ? { tenant: tickets.tenant, holdMinutes: tickets.checkout.holdMinutes, payments } : null;
+  if (!tickets?.enabled || !tickets.checkout || !payments || payments.store !== tickets.tenant) return null;
+  if (payments.mode ? tickets.checkout.mode !== 'stripe' || !payments.publicKey : tickets.checkout.mode !== 'fixture') return null;
+  return { tenant: tickets.tenant, holdMinutes: tickets.checkout.holdMinutes, payments };
 }
 
 async function readContext(container: Container, eventId: string): Promise<Context | null> {
@@ -68,6 +71,14 @@ async function readContext(container: Container, eventId: string): Promise<Conte
 /** Eligible to sell is more than a ready draft: the booking, its own confirmed time and every earlier sale must agree. */
 async function saleBlock(container: Container, { event, ticket, sales }: Context): Promise<string | null> {
   if (event.status !== 'confirmed' || !event.acceptedAt || event.acceptanceToken) return 'Only a confirmed booking can sell its tickets.';
+  const settings = paymentSettings(container);
+  // A sandbox opening is never permission to charge real money, even before the first seat has sold.
+  if (ticket.salesOpen && (ticket.salesMode !== settings?.mode || (settings?.mode && ticket.salesAccount !== settings.account))) {
+    return 'The Stripe mode or account changed. Stop sales and verify the destination before opening checkout again.';
+  }
+  if (settings?.mode && !(await matchesRegistration(container, settings.mode, settings.account))) {
+    return 'The Stripe account must match the registration for this store before selling tickets.';
+  }
   if (event.depositPaid) return 'Deposit Paid is marked on this booking, so selling its full price could charge it twice.';
   if (Number(event.tipAmount ?? 0) || (Array.isArray(event.additionalCharges) && event.additionalCharges.some((c: any) => c?.status !== 'void')))
     return 'This booking has additional charges or a tip. The ticket checkout does not support them.';
@@ -100,14 +111,18 @@ async function checkoutChannel(container: Container, locationId: string): Promis
 }
 
 /** Opens or stops one booking's checkout. Stopping keeps every sale, and a checkout already started can still finish. */
-export async function setTicketSales(container: Container, eventId: string, open: boolean): Promise<void> {
+export async function setTicketSales(container: Container, eventId: string, open: boolean, reviewedMode?: 'test' | 'live'): Promise<void> {
   const before = await readContext(container, eventId);
   if (!before) throw refuse("This booking has no ticket that can be verified as its own.");
   await locked(container, attemptLock(before.event.acceptanceExecution!), async () => {
     const now = await readContext(container, eventId);
     if (!now) throw refuse("This booking has no ticket that can be verified as its own.");
     if (open) {
-      if (!checkoutSettings(container)) throw refuse('The ticket checkout is off for this store.');
+      const settings = checkoutSettings(container);
+      if (!settings) throw refuse('The ticket checkout is off for this store.');
+      if ((settings.payments.mode === 'live' || reviewedMode) && reviewedMode !== settings.payments.mode) {
+        throw refuse('Reload this booking and review the current Stripe mode before opening sales.');
+      }
       const why = await saleBlock(container, now);
       if (why) throw refuse(why);
       await checkoutChannel(container, now.ticket.locationId);
@@ -115,11 +130,16 @@ export async function setTicketSales(container: Container, eventId: string, open
     if (now.ticket.salesOpen === open) return;
     const products = container.resolve(Modules.PRODUCT);
     const { metadata } = await products.retrieveProduct(now.ticket.productId);
-    await products.updateProducts(now.ticket.productId, { metadata: { ...metadata, chef_ticket_sales: { state: open ? 'open' : 'stopped', at: new Date().toISOString() } } });
+    const settings = paymentSettings(container);
+    const approval = open && settings?.mode ? { stripe_mode: settings.mode, account: settings.account } : {};
+    const sales = { state: open ? 'open' : 'stopped', at: new Date().toISOString(), ...approval };
+    await products.updateProducts(now.ticket.productId, { metadata: { ...metadata, chef_ticket_sales: sales } });
   });
 }
 
 export type TicketSalesSummary = {
+  checkoutUrl?: string;
+  stripeMode?: 'test' | 'live';
   available: boolean; open: boolean; blocked: string | null; problem: string | null; seats: { total: number; sold: number; held: number; left: number };
   currency: string; soldCents: number; leftCents: number; sales: (TicketSale & { mail: MailSummary[] })[];
   /** Whether a buyer is emailed about a new purchase and its refunds. */
@@ -137,8 +157,11 @@ export async function ticketSalesSummary(container: Container, eventId: string):
   const { sales, ticket } = now;
   const orders = sales.sales.filter((s) => s.order !== 'none' && !s.settled);
   const payments = await mailPayments(container, sales.sales);
+  const blocked = await saleBlock(container, now);
   return {
-    available, open: ticket.salesOpen && now.event.status === 'confirmed', blocked: await saleBlock(container, now), problem: sales.problem,
+    checkoutUrl: available && !blocked && ticket.salesOpen && paymentSettings(container)?.mode && ticketSettings(container)?.storefront
+      ? ticketSettings(container)!.storefront + '/tickets/' + encodeURIComponent(eventId) : undefined,
+    stripeMode: paymentSettings(container)?.mode, available, open: ticket.salesOpen && now.event.status === 'confirmed', blocked, problem: sales.problem,
     seats: { total: ticket.quantity, sold: sales.sold, held: sales.held, left: sales.left }, currency: ticket.currency,
     soldCents: orders.reduce((sum, s) => sum + s.cents, 0), leftCents: sales.leftCents, receipts: ticketMailSettings(container) !== null,
     sales: sales.sales.map((s) => ({ ...s, mail: mailSummary(s, payments.find((p: any) => p.id === s.paymentId)) })),
@@ -161,7 +184,7 @@ export async function ticketOffer(container: Container, eventId: string) {
   const open = { left: sales.left + lapsed.reduce((n, s) => n + s.seats, 0), leftCents: sales.leftCents + lapsed.reduce((n, s) => n + s.cents, 0) };
   return {
     eventId: event.id, eventType: event.eventType, start: new Date(event.requestedDate).toISOString(), timeZone: event.timeZone ?? null, currency: ticket.currency,
-    seats: { total: ticket.quantity, left: open.left }, unitCents: cents(ticket.unitPrice), holdMinutes: settings.holdMinutes, receipts: ticketMailSettings(container) !== null, simulated: true as const,
+    seats: { total: ticket.quantity, left: open.left }, unitCents: cents(ticket.unitPrice), holdMinutes: settings.holdMinutes, receipts: ticketMailSettings(container) !== null, simulated: !settings.payments.mode, stripeMode: settings.payments.mode,
     quotes: Array.from({ length: open.left }, (_, i) => ({ seats: i + 1, totalCents: quoteSeats(open, cents(ticket.unitPrice), i + 1)!.cents })),
   };
 }
@@ -170,7 +193,7 @@ export type CheckoutState =
   | 'awaiting_payment' | 'payment_unavailable' | 'processing' | 'authorized' | 'paid' | 'partially_refunded' | 'refund_pending' | 'refunded' | 'cancelled' | 'released' | 'unresolved';
 export type CheckoutView = {
   id: string; eventId: string; state: CheckoutState; ordered: boolean; reference: number | null; seats: number; totalCents: number; currency: string;
-  eventType: string; start: string; timeZone: string | null; expiresAt: string | null; simulated: true;
+  eventType: string; start: string; timeZone: string | null; expiresAt: string | null; simulated: boolean; stripeMode?: 'test' | 'live';
   /** Observed during this check only. An authorization is neither an order nor a capture. */
   authorizationHeld?: true;
 };
@@ -205,7 +228,7 @@ async function view(container: Container, cartId: string, unanswered = false, pr
   return {
     id: cartId, eventId: binding.event, state: processing && state === 'awaiting_payment' ? 'processing' : state, ordered: sale?.order === 'placed', reference: sale?.displayId ?? null,
     seats: binding.seats, totalCents: binding.cents, currency: binding.currency, eventType: event?.eventType ?? '', start: event ? new Date(event.requestedDate).toISOString() : '',
-    timeZone: event?.timeZone ?? null, expiresAt: sale?.order === 'none' ? binding.expires_at : null, simulated: true,
+    timeZone: event?.timeZone ?? null, expiresAt: sale?.order === 'none' ? binding.expires_at : null, simulated: !binding.stripe_mode, stripeMode: binding.stripe_mode,
   };
 }
 export const checkoutView = (container: Container, cartId: string) => view(container, cartId);
@@ -218,7 +241,7 @@ async function ensurePayment(container: Container, cartId: string): Promise<void
   const cart = await readCart(container, cartId);
   const sale = saleOf(cart?.metadata);
   const settings = paymentSettings(container);
-  if (!sale || !settings || sale.account !== settings.account) throw conflict('This checkout belongs to another payment account.');
+  if (!sale || !settings || sale.stripe_mode !== settings.mode || sale.account !== settings.account) throw conflict('This checkout belongs to another payment account.');
   if (cents(cart.total) !== sale.cents) throw conflict('The total of this checkout was changed.');
   let collection = cart.payment_collection;
   if (!collection) {
@@ -234,6 +257,41 @@ async function ensurePayment(container: Container, cartId: string): Promise<void
   }
   // A try that died before Stripe's answer was saved left an empty session: Medusa would try to complete with it
   for (const other of collection.payment_sessions ?? []) if (other.id !== session.id && !other.data?.id) await payments.deletePaymentSession(other.id);
+}
+
+/**
+ * Only an active hold's original browser can ask for Stripe Elements configuration. Never include it in
+ * offer, cart summary, status, redirect or email. Like completion, recheck the booking after Stripe I/O.
+ */
+export async function stripeForHold(container: Container, eventId: string, requestKey: string) {
+  const cartId = requestId(eventId, requestKey);
+  return locked(container, checkoutLock(cartId), async () => {
+    const settings = checkoutSettings(container)?.payments;
+    if (!settings?.mode || !settings.publicKey) throw missing();
+    const { binding, deleted } = await readCheckout(container, cartId);
+    if (deleted || binding.request !== requestKey || binding.event !== eventId ||
+        binding.stripe_mode !== settings.mode || binding.account !== settings.account) throw missing();
+    const unavailable = () => conflict('Check your payment and seat hold before trying again.');
+    const cart = await readCart(container, cartId);
+    const collection = cart?.payment_collection;
+    const session = sessionIn(collection);
+    if (collection?.payment_sessions?.length !== 1 || cents(collection.amount) !== binding.cents ||
+        saleOf(collection.metadata)?.cart !== cartId || session?.provider_id !== PROVIDER_ID ||
+        !session.data?.id || !session.data.client_secret || !(Date.parse(binding.expires_at) > Date.now())) throw unavailable();
+    const pi = await new StripeApi(settings).retrieve(session.data.id).catch(() => { throw unavailable(); });
+    assertSession(settings, pi, await container.resolve(Modules.PAYMENT).retrievePaymentSession(session.id));
+    if (pi.metadata.chef_operation !== ticketOperation(cartId) || pi.amount !== binding.cents || pi.currency !== binding.currency ||
+        !pi.client_secret || pi.client_secret !== session.data.client_secret ||
+        !['requires_payment_method', 'requires_confirmation', 'requires_action'].includes(pi.status)) throw unavailable();
+
+    const now = await readContext(container, eventId);
+    const sale = now?.sales.sales.find((s) => s.cartId === cartId);
+    if (!now || !sale || sale.problem || sale.payment !== 'awaiting' || sale.order !== 'none' || sale.settled ||
+        sale.sessionId !== session.id || sale.collectionId !== collection.id || sale.cents !== binding.cents ||
+        await saleBlock(container, now) || !(Date.parse(binding.expires_at) > Date.now())) throw unavailable();
+    return { publicKey: settings.publicKey, account: settings.account, clientSecret: pi.client_secret,
+      mode: settings.mode, expiresAt: binding.expires_at, cartId, amount: binding.cents, currency: binding.currency };
+  });
 }
 
 export type StartCheckout = { eventId: string; seats: number; expectedTotalCents: number; email: string; requestKey: string };
@@ -266,7 +324,7 @@ export async function startCheckout(container: Container, input: StartCheckout):
         if (!quote || quote.cents !== input.expectedTotalCents) throw conflict(QUOTE_CHANGED);
         const { event, ticket } = now;
         const sale: SaleBinding = {
-          version: 1, tenant: settings.tenant, account: settings.payments.account, event: event.id, acceptance: event.acceptanceExecution!, reservation: event.acceptanceExecution!,
+          version: 1, ...(settings.payments.mode ? { stripe_mode: settings.payments.mode } : {}), tenant: settings.tenant, account: settings.payments.account, event: event.id, acceptance: event.acceptanceExecution!, reservation: event.acceptanceExecution!,
           product: ticket.productId, variant: ticket.variantId, cart: cartId, request: input.requestKey, seats: input.seats, cents: quote.cents, currency: ticket.currency,
           expires_at: new Date(Date.now() + settings.holdMinutes * 60_000).toISOString(),
         };
@@ -333,7 +391,7 @@ export async function checkCheckout(container: Container, cartId: string, abando
       return { now, sale: now?.sales.sales.find((s) => s.cartId === cartId) };
     };
     let { now, sale } = await find();
-    if (!now || !sale || (sale.problem && !sale.interrupted) || !settings || settings.account !== binding.account) return view(container, cartId, true);
+    if (!now || !sale || (sale.problem && !sale.interrupted) || !settings || settings.mode !== binding.stripe_mode || settings.account !== binding.account) return view(container, cartId, true);
 
     if (!sale.orderId) {
       if (sale.settled) return view(container, cartId);
@@ -426,7 +484,7 @@ const catchUpMail = (container: Container, cartId: string) => locked(container, 
   return false;
 });
 
-export type MailEvidence = { event: Booking; sale: TicketSale; currency: string; recordedAt: Date };
+export type MailEvidence = { stripeMode?: 'test' | 'live'; event: Booking; sale: TicketSale; currency: string; recordedAt: Date };
 // Of a refund that is on its way or not recorded here yet: the capture itself is not in doubt
 const REFUND_NEWS = ['refund_pending', 'refund_not_recorded', 'refund_status_stale', 'failed_refund_recorded'];
 /**
@@ -455,7 +513,7 @@ export async function readMailEvidence(container: Container, mail: TicketMail): 
     recordedAt = payment.refunds.find((r: any) => r.idempotency_key === key)?.created_at;
   } else if (mail.cents !== report.funds.captured || !mail.key.endsWith(`/${report.intent}`)) throw unverified();
   if (!recordedAt) throw unverified();
-  return { event: now.event, sale, currency: binding.currency, recordedAt: new Date(recordedAt) };
+  return { stripeMode: binding.stripe_mode, event: now.event, sale, currency: binding.currency, recordedAt: new Date(recordedAt) };
 }
 
 /** Check active sales and recover stranded notices. Leave other settled orders alone. */

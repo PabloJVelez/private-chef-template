@@ -91,13 +91,13 @@ export const useAdminPreviewRescheduleMutation = (eventId: string) =>
   useMutation({ mutationFn: (data: { date: string; slotStart: string }) => sdk.admin.chefEvents.previewReschedule({ eventId, ...data }) })
 
 /** Opening, stopping and checking ticket sales. Read again whatever the answer was. */
-export const useAdminTicketSalesMutation = (id: string) => {
+export const useAdminTicketSalesMutation = (id: string, stripeMode?: 'test' | 'live') => {
   const queryClient = useQueryClient()
   return useMutation({
     networkMode: 'always',
     retry: false,
     mutationFn: async (action: 'open' | 'stop' | 'check') =>
-      action === 'check' ? sdk.admin.chefEvents.checkTicketSales(id) : { unanswered: 0, authorizationHolds: [] as string[], ...(await sdk.admin.chefEvents.setTicketSales(id, action === 'open')) },
+      action === 'check' ? sdk.admin.chefEvents.checkTicketSales(id) : { unanswered: 0, authorizationHolds: [] as string[], ...(await sdk.admin.chefEvents.setTicketSales(id, action === 'open', stripeMode)) },
     onSettled: () => void queryClient.invalidateQueries({ queryKey: QUERY_KEY }),
   })
 }

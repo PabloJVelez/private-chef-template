@@ -19,11 +19,12 @@ export default async function paymentRefundEventHandler({ event: { data }, conta
   const raw = rawBytes(data.payload.rawData);
   if (!settings || !raw || !validSignature(raw, data.payload.headers?.['stripe-signature'], settings.webhookSecret)) throw new Error('The payment event could not be verified.');
   const event = parseEvent(raw);
-  if (!event || event.account !== settings.account || event.livemode !== false || !/^(refund|charge\.refund(ed)?)(\.|$)/.test(event.type)) return;
+  if (!event || event.account !== settings.account || event.livemode !== (settings.mode === 'live') || !/^(refund|charge\.refund(ed)?)(\.|$)/.test(event.type)) return;
   const intent = event.data.object.payment_intent;
   if (typeof intent !== 'string') return;
   const pi = await new StripeApi(settings).retrieve(intent);
-  if (pi.metadata?.chef_store !== settings.store || !pi.metadata.session_id) return;
+  if (pi.livemode !== (settings.mode === 'live') || pi.metadata?.chef_mode !== settings.mode ||
+      pi.metadata?.chef_store !== settings.store || !pi.metadata.session_id) return;
   const [payment] = await (container.resolve(Modules.PAYMENT) as any).listPayments({ payment_session_id: pi.metadata.session_id }, { take: 1 });
   // the capture may not be recorded yet: trying again is right, and reconciliation finds it if that runs out
   if (!payment) throw new Error('This refund is for a payment that is not recorded here yet.');

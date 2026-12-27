@@ -68,6 +68,8 @@ export type AdminTicketMail = {
   at: string | null
 }
 export type AdminTicketSales = {
+  checkoutUrl?: string
+  stripeMode?: 'test' | 'live'
   available: boolean
   open: boolean
   blocked: string | null
@@ -283,8 +285,8 @@ export class AdminChefEventsResource {
   }
 
   /** Open or stop a confirmed booking's isolated ticket checkout. Stopping keeps every sale */
-  setTicketSales(id: string, open: boolean) {
-    return this.client.fetch<{ ticketSales?: AdminTicketSales }>(`/admin/chef-events/${id}/ticket-sales`, { method: 'POST', body: { open }, signal: AbortSignal.timeout(15_000) })
+  setTicketSales(id: string, open: boolean, stripeMode?: 'test' | 'live') {
+    return this.client.fetch<{ ticketSales?: AdminTicketSales }>(`/admin/chef-events/${id}/ticket-sales`, { method: 'POST', body: { open, stripeMode }, signal: AbortSignal.timeout(15_000) })
   }
 
   /** Refund what is left of one ticket order and cancel it. A repeat cannot refund twice */

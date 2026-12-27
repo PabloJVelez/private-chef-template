@@ -31,10 +31,10 @@ const mailLabel = (mail: AdminTicketMail) => `${MAIL[mail.state][0]}${mail.needs
 const orderLabel = (sale: AdminTicketSale) =>
   sale.order === "none" ? (sale.expiresAt && Date.parse(sale.expiresAt) <= Date.now() ? "Checkout expired" : "In checkout") : sale.order === "cancelled" ? "Order cancelled" : "Ordered"
 
-/** Phase 5.2D: a booking's seats, orders and payments, with the switch of its isolated test checkout. */
+/** Phase 5.2D: a booking's seats, orders and payments, with the booking's explicit checkout approval. */
 export const TicketSales = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO }) => {
   const sales = chefEvent.ticketSales!
-  const change = useAdminTicketSalesMutation(chefEvent.id)
+  const change = useAdminTicketSalesMutation(chefEvent.id, sales.stripeMode)
   const refund = useAdminRefundTicketOrderMutation(chefEvent.id)
   const prompt = usePrompt()
   const busy = change.isPending || refund.isPending
@@ -82,24 +82,27 @@ export const TicketSales = ({ chefEvent }: { chefEvent: AdminRevisedChefEventDTO
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Text size="small" weight="plus">Ticket sales</Text>
-          <Badge size="2xsmall" color={sales.open ? "green" : "grey"}>{sales.open ? "Test checkout open" : "Closed"}</Badge>
+          <Badge size="2xsmall" color={sales.open ? "green" : "grey"}>{sales.open ? (sales.blocked ? "Checkout blocked" : sales.stripeMode === "live" ? "Live checkout open" : "Test checkout open") : "Closed"}</Badge>
         </div>
         <div className="flex flex-wrap gap-2">
           {(live.length > 0 || unsent) && <Button size="small" variant="secondary" onClick={() => run("check")} disabled={busy}>Check Payments</Button>}
           {sales.open ? (
             <Button size="small" variant="secondary" onClick={() => run("stop")} disabled={busy}>Stop Sales</Button>
           ) : (
-            sales.available && chefEvent.status === "confirmed" && <Button size="small" onClick={() => run("open")} disabled={busy || Boolean(sales.blocked)}>Open Test Checkout</Button>
+            sales.available && chefEvent.status === "confirmed" && <Button size="small" onClick={() => run("open")} disabled={busy || Boolean(sales.blocked)}>{sales.stripeMode === "live" ? "Open Live Checkout" : "Open Test Checkout"}</Button>
           )}
         </div>
       </div>
       <Text size="small">
         {sales.seats.left} of {sales.seats.total} seats left ({money(sales.leftCents)}). {sales.seats.sold} in orders ({money(sales.soldCents)}), {sales.seats.held} held in checkouts.
-        {sales.available && " Payments are simulated: no card is charged."}
+        {sales.available && (sales.stripeMode === "live" ? " Live Stripe payments. Opening checkout lets guests pay real money." : sales.stripeMode === "test" ? " Stripe sandbox. Only use test cards." : " Payments are simulated: no card is charged.")}
       </Text>
+      {sales.open && sales.checkoutUrl && (
+        <Text size="small">Private guest link: <a className="break-all underline" target="_blank" rel="noreferrer" href={sales.checkoutUrl}>{sales.checkoutUrl}</a></Text>
+      )}
       {(sales.receipts || sales.sales.some((s) => s.mail.length > 0)) && (
         <Text size="small">
-          {sales.receipts ? "Each buyer is emailed a test receipt for their own payment, and a notice of each refund." : "Receipts are off: buyers are not emailed."} A receipt does not show that the whole booking is paid.
+          {sales.receipts ? "Each buyer is emailed a receipt for their own payment, and a notice of each refund." : "Receipts are off: buyers are not emailed."} A receipt does not show that the whole booking is paid.
         </Text>
       )}
       {conflict && (

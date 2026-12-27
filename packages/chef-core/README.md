@@ -193,11 +193,13 @@ Differences in what a save does:
 ## Ticket checkout (isolated; off by default)
 
 `lib/ticket-checkout.ts` sells the seats of one confirmed booking through an unlisted page. It needs drafts on, a complete
-payment setup and `projectConfig.chefTickets.checkout`; otherwise every ticket stays unsellable. Its only mode is `fixture`:
-capture timing, fees and refunds are test terms, not business rules. It uses Medusa's carts, orders, links, locks and
-payments. There is no new table, index, migration, provider or dependency.
+payment setup and `projectConfig.chefTickets.checkout`; otherwise every ticket stays unsellable. Use `stripe` with a matched test or live key pair, or `fixture`
+in the synthetic harness. Both use Medusa's carts, orders, links, locks and payments. The checkout stores the mode with
+the account and terms. Only POST `/store/ticket-checkouts/stripe-session` for the current buyer's valid, unpaid hold
+can return Elements credentials. The storefront loads Stripe.js for that account and asks the server to check settlement;
+a browser confirmation is not evidence of payment.
 
-- **Open and closed.** The chef opens one booking. The product stays a draft in no public channel. Draft readiness and
+- **Open and closed.** The chef opens one booking for a particular Stripe mode and account. A stale sandbox approval cannot open a live checkout. The product stays a draft in no public channel. Draft readiness and
   permission to sell are separate checks, and both are repeated when a checkout starts and when its cart completes.
 - **One binding.** Each checkout's cart carries the store, connected account, event, acceptance, reservation, product, variant,
   request, seats, total and expiry. It is compared with the live records on every read (`lib/ticket-sales.ts`). A record that
@@ -243,7 +245,7 @@ stored notification, and its work is one outbox event.
   Check Payments; its receipt follows if that same order is completed and the receipt was eligible.
 - **What.** The buyer's own seats, the amount Stripe captured or refunded, the date in the chef's time zone and the order number.
   A refund notice is about that one refund and states no balance. No organizer, address, notes, other buyers, provider
-  IDs or links to pay. The wording says the payment was simulated.
+  IDs or links to pay. Fixture notices say simulated, sandbox notices say test, and live notices do neither.
 - **Once.** The key is the store, the connected account and the payment intent or refund: never the webhook, booking or amount.
   Orders, captures and refunds from any route queue a check (`chef-ticket.mail-check`), retried while Stripe cannot be read.
 - **Every try asks again** whether it is still on, still the same buyer and still true at Stripe. A queued message is never
@@ -265,11 +267,17 @@ stored notification, and its work is one outbox event.
   accepted message outside the safe retry window is closed as uncertain without sending. A final failure or
   uncertainty is not a resend action. An email never changes a payment, order, seat or reserved time.
 
-## Payments (synthetic Stripe only)
+## Payments (Stripe Connect, opt-in)
 
 `providers/stripe-connect` is a Medusa payment provider for Stripe Connect direct charges, with `lib/payments`. The app
 registers it and sets `projectConfig.chefPayments`; without that there is no provider. Only the isolated ticket
-checkout uses it. It has only run against a synthetic Stripe. It calls Stripe with `fetch`: no new dependency, table or migration.
+checkout uses it. The API uses `fetch`; verification so far uses a synthetic Stripe, not a real sandbox.
+
+Optional `projectConfig.chefConnect` enables Admin onboarding for an existing Standard account via OAuth or a new US
+Express account. The `stripe-connect-account` module adds `chef_stripe_registration` with an attempt, expiring OAuth
+state hash and candidate account per mode. No returned Stripe tokens are persisted. Enrollment alone cannot activate
+payments: the operator verifies and pins the destination. See the paired Worker's `apps/chef-api/STRIPE.md` for setup,
+release checks and rollback restrictions.
 
 - **Stripe's record decides.** Every operation first reads the payment on the store's own connected account and requires
   its store, account, session, amount, currency and fee to match the stored data. A missing field is a mismatch. The account
