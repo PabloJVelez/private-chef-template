@@ -109,5 +109,6 @@ export class StripeApi {
   }
   refunds = (id: string) => this.all<StripeRefund>('/refunds', { payment_intent: id });
   /** This store's payments only. The account may also hold payments made by other software. */
+  // Keep conflicting modes visible to duplicate detection. Treating a damaged intent as absent could create another.
   intents = async () => (await this.all<Intent>('/payment_intents', {})).filter((pi) => pi.metadata?.chef_store === this.settings.store);
 }

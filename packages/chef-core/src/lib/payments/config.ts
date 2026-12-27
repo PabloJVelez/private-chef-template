@@ -10,6 +10,9 @@ export type FeeRule =
   | { mode: 'per_unit'; minor: number };
 
 export type ChefPaymentSettings = {
+  /** Absent for the isolated legacy fixture. */
+  mode?: 'test' | 'live';
+  publicKey?: string;
   /** Written on every payment: another store's payment is never acted on. */
   store: string;
   /** The one connected account this store charges on. */

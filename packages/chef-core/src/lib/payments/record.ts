@@ -24,6 +24,7 @@ export type PaymentData = {
   application_fee_amount: number;
   fee_basis: string;
   connected_account_id: string;
+  stripe_mode?: 'test' | 'live';
   store: string;
   session_id: string;
   /** Recorded with the capture itself, even if there is no order or notification job yet. */
@@ -49,6 +50,7 @@ export function snapshot(settings: ChefPaymentSettings, pi: Intent, before?: Pay
   const suppress = before?.receipt_off || (capturedNow && pi.metadata.chef_operation?.startsWith('ticket:') && !settings.ticketReceipts);
   return {
     id: pi.id, status: pi.status, amount: pi.amount, currency: pi.currency, application_fee_amount: pi.application_fee_amount ?? 0,
+    ...(settings.mode ? { stripe_mode: settings.mode } : {}),
     fee_basis: pi.metadata.fee_basis, connected_account_id: settings.account, store: settings.store, session_id: pi.metadata.session_id,
     ...(suppress ? { receipt_off: true } : {}),
     refunds: before?.refunds ?? [], client_secret: (payable && pi.client_secret) || null,
@@ -58,7 +60,8 @@ export function snapshot(settings: ChefPaymentSettings, pi: Intent, before?: Pay
 /** Every field must be there and agree. A missing one is a mismatch: nothing falls back to a default account. */
 export function assertOwned(settings: ChefPaymentSettings, pi: Intent, data: PaymentData): void {
   const same =
-    data.id === pi.id && data.store === settings.store && data.connected_account_id === settings.account && pi.livemode === false &&
+    data.id === pi.id && data.store === settings.store && data.connected_account_id === settings.account && pi.livemode === (settings.mode === 'live') &&
+    data.stripe_mode === settings.mode && pi.metadata?.chef_mode === settings.mode &&
     pi.metadata?.chef_store === settings.store && !!data.session_id && pi.metadata.session_id === data.session_id &&
     data.amount === pi.amount && data.currency === pi.currency && data.fee_basis === pi.metadata.fee_basis &&
     data.application_fee_amount === (pi.application_fee_amount ?? 0);

@@ -209,12 +209,15 @@ export async function composeAcceptanceEmail(container: Container, settings: Che
  * The receipt for one captured ticket payment, or the notice of one refund, to the buyer of that order. Built from named
  * fields: nothing of the booking's organizer, its address, its notes or its other buyers is passed to it.
  */
-export async function composeTicketMail(container: Container, settings: ChefEmailSettings, mail: TicketMail, { event, sale, currency, recordedAt }: MailEvidence) {
+export async function composeTicketMail(container: Container, settings: ChefEmailSettings, mail: TicketMail, { stripeMode, event, sale, currency, recordedAt }: MailEvidence) {
   const [{ response_time: _, ...brand }, eventType] = await Promise.all([storeBrand(container), eventTypeOf(container, event)]);
   const money = (minor: number) => Number(fromMinor(minor, currency).numeric).toLocaleString('en-US', { style: 'currency', currency: currency.toUpperCase() });
   const { date, time } = bookingOf(event, eventType);
   const reference = `#${sale.displayId}`;
+  const label = stripeMode === 'live' ? (mail.kind === 'refund' ? 'Refund notice' : 'Receipt')
+    : (mail.kind === 'refund' ? 'Test refund notice' : 'Test receipt');
   const props: TicketPaymentEmailProps = {
+    stripeMode,
     kind: mail.kind,
     to: mail.to,
     order: { reference, tickets: sale.seats },
@@ -230,7 +233,7 @@ export async function composeTicketMail(container: Container, settings: ChefEmai
     from: `"${header(brand.name)}" <${settings.from}>`,
     channel: 'email',
     template: 'ticket-payment',
-    data: { ...props, subject: header(`Test ${mail.kind === 'refund' ? 'refund notice' : 'receipt'}: ${eventType}, order ${reference}`), ...(brand.email ? { reply_to: brand.email } : {}) },
+    data: { ...props, subject: header(`${label}: ${eventType}, order ${reference}`), ...(brand.email ? { reply_to: brand.email } : {}) },
     trigger_type: TICKET_MAIL_EVENT,
     resource_type: 'order',
     resource_id: sale.orderId,

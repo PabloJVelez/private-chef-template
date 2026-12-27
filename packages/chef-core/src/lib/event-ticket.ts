@@ -19,9 +19,9 @@ import { ContainerRegistrationKeys, MedusaError, Modules } from '@medusajs/frame
 type Container = { resolve: (key: string) => any };
 
 /** Set by the app. `publish` is for isolated tests only: no app setting turns it on. */
-export type ChefTicketSettings = { tenant: string; enabled: boolean; publish?: boolean; checkout?: TicketCheckoutSettings | null; /** Phase 5.2E (ticket-mail.ts): receipts and refund notices. */ receipts?: boolean };
-/** Phase 5.2D (ticket-checkout.ts). Fixture terms only: there is no value for real sales. */
-export type TicketCheckoutSettings = { mode: 'fixture'; holdMinutes: number };
+export type ChefTicketSettings = { storefront?: string; tenant: string; enabled: boolean; publish?: boolean; checkout?: TicketCheckoutSettings | null; /** Phase 5.2E (ticket-mail.ts): receipts and refund notices. */ receipts?: boolean };
+/** Phase 5.2D (ticket-checkout.ts). Stripe requires matching server configuration. */
+export type TicketCheckoutSettings = { mode: 'fixture' | 'stripe'; holdMinutes: number };
 export const ticketSettings = (container: Container): ChefTicketSettings | null =>
   container.resolve('configModule').projectConfig.chefTickets ?? null;
 export const ticketsEnabled = (container: Container) => ticketSettings(container)?.enabled === true;
@@ -178,6 +178,8 @@ export type BookingTicketRecord = {
   status: string; quantity: number; unitPrice: number; currency: string; unallocatedCents: number;
   /** The chef opened this booking's checkout (ticket-checkout.ts). The product is a draft either way. */
   salesOpen: boolean;
+  salesMode?: 'test' | 'live';
+  salesAccount?: string;
 };
 
 /** The same evidence is required to finish an acceptance, to show a ready ticket in Admin and to withdraw it. */
@@ -214,6 +216,8 @@ async function readTicket(container: Container, spec: TicketSpec, productId: str
     currency: currency as string,
     unallocatedCents: spec.metadata.unallocated_cents,
     salesOpen: product.metadata?.chef_ticket_sales?.state === 'open',
+    salesMode: product.metadata?.chef_ticket_sales?.stripe_mode,
+    salesAccount: product.metadata?.chef_ticket_sales?.account,
   };
 }
 

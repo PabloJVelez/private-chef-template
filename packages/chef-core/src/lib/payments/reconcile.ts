@@ -16,6 +16,8 @@ import { Refused, StripeApi, type Intent, type StripeRefund } from './stripe-api
 
 /** Longer than the provider's own calls can take: after this, a session without a Stripe record is not still starting. */
 const STARTING_MS = 60_000;
+const matchesMode = (settings: ChefPaymentSettings, pi: Intent) =>
+  pi.livemode === (settings.mode === 'live') && pi.metadata?.chef_mode === settings.mode;
 const UNPAID = ['requires_payment_method', 'requires_confirmation', 'requires_action'];
 
 /** In minor units, from Stripe. `net` counts only refunds that have reached the guest. */
@@ -102,6 +104,7 @@ async function inspect(container: Container, settings: ChefPaymentSettings, api:
     const starting = Date.now() - new Date(session.created_at).getTime() < STARTING_MS;
     return { ...report, state: starting ? 'starting' : 'never_started', problems: starting ? ['starting'] : [] };
   }
+  if (!matchesMode(settings, pi)) return { ...report, state: pi.status, problems: ['mismatch'] };
   const refunds = pi.status === 'succeeded' ? await api.refunds(pi.id) : [];
   report.funds = fundsOf(pi, refunds);
   if (!data?.id) return { ...report, state: pi.status, problems: pi.status === 'canceled' ? [] : ['not_recorded'] };
@@ -133,7 +136,7 @@ async function inspect(container: Container, settings: ChefPaymentSettings, api:
 
 async function repair(container: Container, api: StripeApi, settings: ChefPaymentSettings, session: any, report: PaymentReport & { pi?: Intent }) {
   const { pi } = report;
-  if (!pi) return;
+  if (!pi || !matchesMode(settings, pi)) return;
   let { problems } = report;
   if (problems.includes('mismatch') && !session.payment) {
     // Validate the repaired session again before the usual payment workflow can run.
@@ -219,7 +222,7 @@ export async function checkPayments(container: Container, apply = false, only?: 
   for (const pi of intents) {
     if (claimed.has(pi.id)) continue;
     const id = pi.metadata.session_id;
-    const mismatch = sessionIds.has(id) || (references.get(id) ?? 0) > 1;
+    const mismatch = !matchesMode(settings, pi) || sessionIds.has(id) || (references.get(id) ?? 0) > 1;
     const money = ['succeeded', 'requires_capture', 'processing'].includes(pi.status);
     if (mismatch || money) {
       reports.push({

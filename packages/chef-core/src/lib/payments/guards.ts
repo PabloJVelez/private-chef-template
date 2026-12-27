@@ -18,7 +18,7 @@ export function guardPaymentEvent(req: MedusaRequest, res: MedusaResponse, next:
   }
   const event = parseEvent(raw);
   // Signed, but about another chef's account: accepted so that Stripe stops sending it, and not kept
-  if (!event || event.account !== settings.account || event.livemode !== false) {
+  if (!event || event.account !== settings.account || event.livemode !== (settings.mode === 'live')) {
     res.status(200).json({ received: true, ignored: true });
     return;
   }
