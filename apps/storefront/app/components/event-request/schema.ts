@@ -20,7 +20,7 @@ export const eventRequestSchema = z.object({
   slotValidated: z.boolean().optional(),
 
   // Step 4: Party Size
-  partySize: z.coerce.number().min(2, 'Minimum 2 guests required').max(50, 'Maximum 50 guests allowed'),
+  partySize: z.coerce.number().int('Enter a whole number of guests').min(2, 'Minimum 2 guests required').max(50, 'Maximum 50 guests allowed'),
 
   // Step 5: Location (now only customer location)
   locationAddress: formString.min(10, 'Please provide a complete address').max(500, 'Address is too long'),
@@ -48,6 +48,11 @@ export const eventRequestSchema = z.object({
 
   // Hidden fields
   currentStep: z.coerce.number().optional(),
+  /** One key per form, from the page's loader: every copy of this submission carries it (see the request route) */
+  submissionKey: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{16,128}$/)
+    .optional(),
 });
 
 export type EventRequestFormData = z.infer<typeof eventRequestSchema>;

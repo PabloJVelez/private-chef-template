@@ -1,4 +1,5 @@
-import { baseMedusaConfig } from '../client.server';
+import type { PriceDisplay } from '@libs/util/menu-pricing';
+import { isMedusaTransportError, medusaFetch } from '../medusa-transport.server';
 
 export interface StoreExperienceTypeDTO {
   id: string;
@@ -25,6 +26,8 @@ export interface StoreExperienceTypeDTO {
   min_party_size: number;
   max_party_size?: number | null;
   is_active: boolean;
+  /** Added by the storefront's loaders: the lowest price over the menus on offer. */
+  starting_price?: PriceDisplay;
   is_featured: boolean;
   sort_order: number;
   created_at: string;
@@ -33,38 +36,36 @@ export interface StoreExperienceTypeDTO {
 
 export interface StoreExperienceTypesResponse {
   experience_types: StoreExperienceTypeDTO[];
+  /** The list could not be read: an empty list here does not mean the chef offers nothing. */
+  failed?: boolean;
 }
 
-export async function fetchExperienceTypes(): Promise<StoreExperienceTypesResponse> {
+export async function fetchExperienceTypes(context: unknown): Promise<StoreExperienceTypesResponse> {
   try {
-    const response = await fetch(`${baseMedusaConfig.baseUrl}/store/experience-types`, {
+    const response = await medusaFetch(context, `/store/experience-types`, {
       method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-publishable-api-key': baseMedusaConfig.publishableKey || '',
-      },
+      headers: { 'Content-Type': 'application/json' },
     });
 
     if (!response.ok) {
       console.error(`Failed to fetch experience types: ${response.status}`);
-      return { experience_types: [] };
+      return { experience_types: [], failed: true };
     }
 
     return await response.json();
   } catch (error) {
+    // a misconfigured storefront is never shown as "no experiences"
+    if (isMedusaTransportError(error)) throw error;
     console.error('Error fetching experience types:', error);
-    return { experience_types: [] };
+    return { experience_types: [], failed: true };
   }
 }
 
-export async function retrieveExperienceTypeBySlug(slug: string): Promise<StoreExperienceTypeDTO | null> {
+export async function retrieveExperienceTypeBySlug(context: unknown, slug: string): Promise<StoreExperienceTypeDTO | null> {
   try {
-    const response = await fetch(`${baseMedusaConfig.baseUrl}/store/experience-types/${slug}`, {
+    const response = await medusaFetch(context, `/store/experience-types/${slug}`, {
       method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-publishable-api-key': baseMedusaConfig.publishableKey || '',
-      },
+      headers: { 'Content-Type': 'application/json' },
     });
 
     if (!response.ok) return null;
@@ -72,6 +73,7 @@ export async function retrieveExperienceTypeBySlug(slug: string): Promise<StoreE
     const data: { experience_type: StoreExperienceTypeDTO } = await response.json();
     return data.experience_type;
   } catch (error) {
+    if (isMedusaTransportError(error)) throw error;
     console.error(`Error fetching experience type by slug "${slug}":`, error);
     return null;
   }

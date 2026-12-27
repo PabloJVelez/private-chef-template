@@ -10,6 +10,7 @@ import {
   ShouldRevalidateFunction,
   useLoaderData,
   useRouteError,
+  isRouteErrorResponse,
 } from 'react-router';
 import { MetaFunction } from 'react-router';
 import { Page } from './components/layout/Page';
@@ -125,6 +126,18 @@ export function ErrorBoundary() {
         <Links />
       </head>
       <body>
+        {/* The template rendered an empty body here; the pilot shows what went wrong (e.g. a misconfigured store). */}
+        <main style={{ maxWidth: 640, margin: '15vh auto', padding: '0 24px', fontFamily: 'system-ui, sans-serif' }}>
+          <h1 style={{ fontSize: 28, marginBottom: 12 }}>
+            {isRouteErrorResponse(error) && error.status === 503 ? 'This store is unavailable right now' : 'Something went wrong'}
+          </h1>
+          {isRouteErrorResponse(error) && (
+            <p style={{ color: '#555' }}>
+              {error.status} {error.statusText}
+              {typeof error.data === 'string' && error.data ? `: ${error.data}` : ''}
+            </p>
+          )}
+        </main>
         <Scripts />
       </body>
     </html>

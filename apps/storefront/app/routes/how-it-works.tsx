@@ -1,3 +1,4 @@
+import { useChefConfig } from '@app/hooks/useChefConfig';
 import { Container } from '@app/components/common/container/Container';
 import { ActionList } from '@app/components/common/actions-list/ActionList';
 import { getMergedPageMeta } from '@libs/util/page';
@@ -115,6 +116,8 @@ interface FAQItem {
   answer: string;
 }
 
+const SERVICE_AREA_QUESTION = 'What is your service area?';
+
 const faqItems: FAQItem[] = [
   {
     question: 'How far in advance should I book?',
@@ -132,9 +135,8 @@ const faqItems: FAQItem[] = [
       'Absolutely! I work closely with you to customize any menu based on dietary restrictions, preferences, and seasonal availability. Every event can be tailored to your vision.',
   },
   {
-    question: 'What is your service area?',
-    answer:
-      "I primarily serve the greater metropolitan area within a 30-mile radius. For events outside this area, I'm happy to discuss arrangements and any additional travel considerations.",
+    question: SERVICE_AREA_QUESTION,
+    answer: 'Tell me where your event is when you send your request, and I will confirm whether I can travel there.',
   },
   {
     question: 'Do you accommodate dietary restrictions?',
@@ -149,7 +151,7 @@ const faqItems: FAQItem[] = [
   {
     question: 'How does pricing work?',
     answer:
-      "My pricing is transparent and per-person based: Buffet Style ($99.99), Cooking Class ($119.99), and Plated Dinner ($149.99). There is a service fee of $149.99 per event. I'm happy to discuss the details and work within your budget.",
+      "Prices are per person and depend on the menu and experience you choose. Each menu shows its price. Where it says \"Pricing to be confirmed\", we agree the price before your event is accepted.",
   },
   {
     question: 'Can I add more guests after booking?',
@@ -164,6 +166,7 @@ const faqItems: FAQItem[] = [
 ];
 
 export default function HowItWorksPage() {
+  const { serviceArea } = useChefConfig();
   return (
     <>
       {/* Page Header */}
@@ -221,7 +224,9 @@ export default function HowItWorksPage() {
           {faqItems.map((faq, index) => (
             <div key={index} className="bg-white rounded-lg p-6 shadow-md hover:shadow-lg transition-shadow">
               <h3 className="font-semibold text-primary-900 mb-3 text-lg">{faq.question}</h3>
-              <p className="text-primary-700 leading-relaxed">{faq.answer}</p>
+              <p className="text-primary-700 leading-relaxed">
+                {faq.question === SERVICE_AREA_QUESTION && serviceArea ? serviceArea : faq.answer}
+              </p>
             </div>
           ))}
         </div>

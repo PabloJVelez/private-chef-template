@@ -11,3 +11,4 @@ vite.config.ts.timestamp-*.mjs
 yalc.lock
 
 .react-router
+build-workers/

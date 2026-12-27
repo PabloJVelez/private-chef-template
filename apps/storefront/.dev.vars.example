@@ -1,0 +1,3 @@
+# Copy to .dev.vars.<environment> (gitignored) for `wrangler dev`, or use `wrangler secret put` on a deployed Worker.
+# The key that cf-medusa's `bun run chef:provision` prints for this chef's store.
+MEDUSA_PUBLISHABLE_KEY=

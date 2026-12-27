@@ -1,4 +1,5 @@
-import { getChefConfig } from '@libs/config/chef/chef-config';
+import { useChefConfig } from '@app/hooks/useChefConfig';
+import { TicketSummary, ticketActionClass } from '@app/components/tickets/TicketSummary';
 import { Container } from '@app/components/common/container/Container';
 import { Button, type ButtonProps } from '@app/components/common/buttons/Button';
 import ArrowUpOnSquareIcon from '@heroicons/react/24/outline/ArrowUpOnSquareIcon';
@@ -113,7 +114,7 @@ function InitializeEventCartForm({
           <SubmitButton
             disabled={isSoldOut || isAddingToCart}
             size="lg"
-            className="w-full !rounded-lg bg-primary-800 font-semibold shadow-sm hover:bg-primary-900"
+            className={ticketActionClass}
           >
             {isAddingToCart ? 'Adding to Cart...' : isSoldOut ? 'Sold Out' : 'Purchase Tickets'}
           </SubmitButton>
@@ -142,6 +143,7 @@ export const EventProductDetails = ({ product, chefEvent, menu }: EventProductDe
   const formRef = useRef<HTMLFormElement>(null);
   const addToCartFetcher = useFetcher<any>({ key: FetcherKeys.cart.createLineItem });
   const { toggleCartDrawer, cart } = useCart();
+  const chef = useChefConfig();
 
   const eventVariant = getEventVariant(product);
   const eventInfo = eventVariant?.sku ? parseEventSku(eventVariant.sku) : null;
@@ -266,7 +268,6 @@ export const EventProductDetails = ({ product, chefEvent, menu }: EventProductDe
   const eventDateTime = product.description?.match(/\bon (.+?) at (\d{1,2}:\d{2}(?: ?[AP]M)?)/i);
   const pricePerPerson = eventVariant ? getVariantPrices(eventVariant).original || 0 : 0;
   const ticketPrice = formatPrice(pricePerPerson, { currency: 'usd' });
-  const chef = getChefConfig();
 
   // Handle add to cart submission
   const handleAddToCart = useCallback(() => {
@@ -328,7 +329,7 @@ export const EventProductDetails = ({ product, chefEvent, menu }: EventProductDe
 
           <section className="min-w-0 space-y-5 rounded-lg border border-primary-200 bg-white p-5 sm:p-6 md:row-span-2">
             <h2 className="text-xl font-semibold">Purchase Event Tickets</h2>
-            <div className="space-y-3 rounded-lg border border-accent-200 bg-accent-50 p-4 text-white tabular-nums sm:p-5">
+            <TicketSummary>
               <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                 <span>Available Tickets</span>
                 <span className="font-semibold">{inventoryQuantity} remaining</span>
@@ -362,7 +363,7 @@ export const EventProductDetails = ({ product, chefEvent, menu }: EventProductDe
                   </div>
                 </>
               )}
-            </div>
+            </TicketSummary>
 
             <InitializeEventCartForm
               key={initializeCartFormKey}

@@ -30,22 +30,28 @@ function renderEvent(charges: 'none' | 'initial' | 'additional' = 'none') {
       dueNowMinimumTotal: charges === 'initial' ? 40500 : 2500,
     },
   };
-  const router = createMemoryRouter([
-    {
-      path: '/',
-      element: (
-        <StorefrontProvider data={{}}>
-          <EventProductDetails product={product} chefEvent={chefEvent} />
-        </StorefrontProvider>
-      ),
-    },
-  ]);
+  const chef = { displayName: 'Chef Juniper', portrait: '/chef.jpg', tagline: 'Local chef', bio: { short: 'About' } };
+  const router = createMemoryRouter(
+    [
+      {
+        id: 'root',
+        path: '/',
+        element: (
+          <StorefrontProvider data={{}}>
+            <EventProductDetails product={product} chefEvent={chefEvent} />
+          </StorefrontProvider>
+        ),
+      },
+    ],
+    { hydrationData: { loaderData: { root: { siteDetails: { chef } } } } },
+  );
   render(<RouterProvider router={router} />);
   return screen.getByRole('combobox', { name: 'Quantity' }) as HTMLSelectElement;
 }
 
 test('event details stay separate from the location and selected tickets reach the cart form', () => {
   const quantity = renderEvent();
+  expect(screen.getByText('Chef Juniper')).toBeTruthy();
   expect(screen.getByText('12/29/2026')).toBeTruthy();
   expect(screen.getByText('17:00')).toBeTruthy();
   expect(screen.getByText('Plated Dinner')).toBeTruthy();

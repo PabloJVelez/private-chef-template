@@ -93,8 +93,10 @@ export function estimatePricePerPersonForRequest(params: {
   experienceTypes: StoreExperienceTypeDTO[];
   menus?: StoreMenuDTO[];
   menuId?: string;
+  /** On a chef's Worker: only prices the chef configured, as its API records them. Never the legacy constants. */
+  configuredOnly?: boolean;
 }): number | null {
-  const { eventType, experienceTypeId, experienceTypes, menus, menuId } = params;
+  const { eventType, experienceTypeId, experienceTypes, menus, menuId, configuredOnly } = params;
 
   if (menus && menuId?.trim() && experienceTypeId?.trim()) {
     const cents = getMenuExperiencePrice(menus, menuId, experienceTypeId);
@@ -105,6 +107,11 @@ export function estimatePricePerPersonForRequest(params: {
   }
 
   const row = experienceTypeId ? experienceTypes.find((t) => t.id === experienceTypeId) : undefined;
+  if (configuredOnly) {
+    const cents = Number(row?.price_per_unit);
+    return Number.isFinite(cents) && cents > 0 ? cents / 100 : null;
+  }
+
   if (row?.price_per_unit != null) {
     return Number(row.price_per_unit) / 100;
   }

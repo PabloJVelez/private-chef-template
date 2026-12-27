@@ -6,6 +6,8 @@ import { ChevronDownIcon } from '@heroicons/react/24/outline';
 import clsx from 'clsx';
 import type { FC } from 'react';
 
+import { experienceDuration } from '@libs/util/experience-duration';
+import { priceLabel } from '@libs/util/menu-pricing';
 import type { StoreExperienceTypeDTO } from '@libs/util/server/data/experience-types.server';
 
 export interface ExperienceTypesProps {
@@ -26,55 +28,11 @@ interface ExperienceType {
   icon: string;
   idealFor: string;
   duration: string;
+  /** The chef's own choice (`is_featured`) */
+  featured: boolean;
 }
 
-const experienceTypes: ExperienceType[] = [
-  {
-    id: 'buffet_style',
-    name: 'Buffet Style',
-    price: '$99.99',
-    description: 'Perfect for larger gatherings and casual entertaining. A variety of dishes served buffet-style, allowing guests to mingle and enjoy at their own pace.',
-    highlights: [
-      'Multiple dishes and appetizers',
-      'Self-service dining style',
-      'Great for mingling',
-      'Flexible timing'
-    ],
-    icon: '/assets/images/buffet.jpg',
-    idealFor: 'Birthday parties, family gatherings, casual celebrations',
-    duration: '2.5 hours'
-  },
-  {
-    id: 'cooking_class',
-    name: 'Cooking Class',
-    price: '$119.99',
-    description: 'An interactive culinary experience where you learn professional techniques while preparing a delicious meal together.',
-    highlights: [
-      'Hands-on cooking instruction',
-      'Learn professional techniques',
-      'Interactive experience',
-      'Take home new skills'
-    ],
-    icon: '/assets/images/cooking_class.jpg',
-    idealFor: 'Date nights, team building, skill development',
-    duration: '3 hours'
-  },
-  {
-    id: 'plated_dinner',
-    name: 'Plated Dinner',
-    price: '$149.99',
-    description: 'An elegant, restaurant-quality dining experience with multiple courses served individually. Perfect for special occasions.',
-    highlights: [
-      'Multi-course tasting menu',
-      'Restaurant-quality presentation',
-      'Full-service dining',
-      'Premium ingredients'
-    ],
-    icon: '/assets/images/plated_dinner.jpg',
-    idealFor: 'Anniversaries, proposals, formal celebrations',
-    duration: '4 hours'
-  }
-];
+const DEFAULT_IMAGE = '/assets/images/plated_dinner.jpg';
 
 interface ExperienceCardProps {
   experience: ExperienceType;
@@ -98,7 +56,7 @@ const ExperienceCard: FC<ExperienceCardProps> = ({ experience, className, featur
       {featured && (
         <div className="absolute -top-3 left-1/2 transform -translate-x-1/2">
           <span className="bg-accent-500 text-white px-3 py-1 rounded-full text-sm font-medium">
-            Most Popular
+            Featured
           </span>
         </div>
       )}
@@ -122,17 +80,14 @@ const ExperienceCard: FC<ExperienceCardProps> = ({ experience, className, featur
           <h3 className="text-xl font-semibold text-primary-900 mb-1">
             {experience.name}
           </h3>
-          <div className="text-3xl font-bold text-accent-500 mb-1">
-            {experience.price}
-          </div>
-          <p className="text-sm text-primary-600">per person</p>
+          <div className="text-xl font-bold text-accent-500 mb-1">{experience.price}</div>
         </div>
         
         <p className="text-primary-700 leading-relaxed text-sm flex-grow">
           {experience.description}
         </p>
         
-        <div className="space-y-3">
+        {experience.highlights.length > 0 && <div className="space-y-3">
           <h4 className="font-semibold text-primary-900 text-sm">What's Included:</h4>
           <ul className="space-y-1">
             {experience.highlights.map((highlight, index) => (
@@ -142,16 +97,16 @@ const ExperienceCard: FC<ExperienceCardProps> = ({ experience, className, featur
               </li>
             ))}
           </ul>
-        </div>
+        </div>}
         
         <div className="space-y-1 pt-3 border-t border-accent-100">
           <div className="flex justify-between items-center text-xs">
             <span className="text-primary-600">Duration:</span>
             <span className="font-medium text-primary-800">{experience.duration}</span>
           </div>
-          <div className="text-xs text-primary-600">
+          {experience.idealFor && <div className="text-xs text-primary-600">
             <span className="font-medium">Ideal for:</span> {experience.idealFor}
-          </div>
+          </div>}
         </div>
         
         <div className="pt-4 mt-auto">
@@ -206,7 +161,7 @@ const ExperienceAccordionItem: FC<ExperienceAccordionItemProps> = ({
       {featured && (
         <div className="absolute top-2 right-4 z-10">
           <span className="bg-accent-600 text-white px-3 py-1.5 rounded-full text-xs font-semibold shadow-md">
-            Most Popular
+            Featured
           </span>
         </div>
       )}
@@ -246,8 +201,8 @@ const ExperienceAccordionItem: FC<ExperienceAccordionItemProps> = ({
             <div className="flex items-center justify-between">
               <span className="flex items-baseline gap-2 text-primary-700 whitespace-nowrap">
                 <span className="text-base md:text-xl">{experience.duration}</span>
-                <span aria-hidden className="text-primary-400">•</span>
-                <span className="text-xl md:text-[30px] font-extrabold text-accent-600">{experience.price}</span>
+                {experience.duration && <span aria-hidden className="text-primary-400">•</span>}
+                <span className="text-base md:text-xl font-extrabold text-accent-600 whitespace-normal">{experience.price}</span>
               </span>
               <ChevronDownIcon
                 className="h-5 w-5 md:h-6 md:w-6 text-primary-400 transition-transform duration-300 ease-[cubic-bezier(0.87,0,0.13,1)] flex-shrink-0 transform-gpu group-data-[state=open]:rotate-180 group-data-[state=open]:text-accent-600"
@@ -265,7 +220,7 @@ const ExperienceAccordionItem: FC<ExperienceAccordionItemProps> = ({
             {experience.description}
           </p>
           
-          <div className="space-y-3">
+          {experience.highlights.length > 0 && <div className="space-y-3">
             <h4 className="font-semibold text-primary-900 text-lg">What's Included:</h4>
             <ul className="space-y-1.5">
               {experience.highlights.map((highlight, index) => (
@@ -275,16 +230,16 @@ const ExperienceAccordionItem: FC<ExperienceAccordionItemProps> = ({
                 </li>
               ))}
             </ul>
-          </div>
+          </div>}
           
           <div className="space-y-2 pt-3 border-t border-white/40">
             <div className="flex justify-between items-center text-lg">
               <span className="text-primary-600 font-medium">Duration:</span>
               <span className="font-semibold text-primary-800">{experience.duration}</span>
             </div>
-            <div className="text-lg text-primary-600">
+            {experience.idealFor && <div className="text-lg text-primary-600">
               <span className="font-medium">Ideal for:</span> {experience.idealFor}
-            </div>
+            </div>}
           </div>
           
           <div className="pt-4">
@@ -317,12 +272,13 @@ function mapApiToLocal(apiTypes: StoreExperienceTypeDTO[]): ExperienceType[] {
       id,
       catalogId: t.id,
       name: t.name,
-      price: t.price_per_unit ? `$${(Number(t.price_per_unit) / 100).toFixed(2)}` : '',
+      price: priceLabel(t.starting_price ?? { kind: 'unavailable' }),
       description: t.description ?? '',
       highlights: t.highlights ?? [],
-      icon: t.image_url ?? '',
+      icon: t.image_url || DEFAULT_IMAGE,
       idealFor: t.ideal_for ?? '',
-      duration: t.duration_display ?? '',
+      duration: experienceDuration(t),
+      featured: t.is_featured,
     };
     });
 }
@@ -331,11 +287,11 @@ export const ExperienceTypes: FC<ExperienceTypesProps> = ({
   className,
   apiExperienceTypes = [],
   title = "Culinary Experiences",
-  description = "Each experience is carefully crafted to match the occasion. All prices are per person with no hidden fees or deposits required."
+  description = "Each experience is carefully crafted to match the occasion. Prices are per person and depend on the menu."
 }) => {
-  const displayTypes = apiExperienceTypes.length > 0
-    ? mapApiToLocal(apiExperienceTypes)
-    : experienceTypes;
+  const displayTypes = mapApiToLocal(apiExperienceTypes);
+  // never sample experiences: only what this chef offers
+  if (!displayTypes.length) return null;
 
   return (
     <Container className={clsx('py-12 lg:py-16', className)}>
@@ -354,12 +310,12 @@ export const ExperienceTypes: FC<ExperienceTypesProps> = ({
       </div>
 
       {/* Desktop Grid Layout */}
-      <div className="hidden lg:grid lg:grid-cols-3 gap-6 lg:gap-8">
+      <div className="hidden lg:grid lg:grid-cols-[repeat(auto-fit,minmax(0,24rem))] lg:justify-center gap-6 lg:gap-8">
         {displayTypes.map((experience, index) => (
           <ExperienceCard 
             key={experience.id} 
             experience={experience}
-            featured={index === 1}
+            featured={experience.featured}
           />
         ))}
       </div>
@@ -375,7 +331,7 @@ export const ExperienceTypes: FC<ExperienceTypesProps> = ({
             <ExperienceAccordionItem
               key={experience.id}
               experience={experience}
-              featured={index === 1}
+              featured={experience.featured}
             />
           ))}
         </Accordion.Root>

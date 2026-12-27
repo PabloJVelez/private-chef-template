@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { menuOffersExperience, requestableExperiences } from '@libs/util/menu-pricing';
 import { Button } from '@app/components/common/buttons/Button';
 import { ActionList } from '@app/components/common/actions-list/ActionList';
 import type { StoreMenuDTO } from '@app/../types/menus';
@@ -29,6 +30,10 @@ export interface EventRequestFormProps {
   menus: StoreMenuDTO[];
   experienceTypes?: StoreExperienceTypeDTO[];
   initialValues?: Partial<EventRequestFormData>;
+  /** This form's submission key (the request route's loader): the same for every copy of one submission */
+  submissionKey?: string;
+  /** Show only prices the chef configured (see estimatePricePerPersonForRequest). */
+  configuredPricesOnly?: boolean;
 }
 
 // Type for action response
@@ -55,47 +60,20 @@ const STEPS = [
   { id: 4, title: 'Review & Submit', subtitle: 'Confirm your event details' },
 ];
 
-/** Aligns eventType (display name or legacy key) + experienceTypeId for defaults and URL prefill. */
-function mergeExperienceDefaults(
-  experienceTypes: StoreExperienceTypeDTO[],
-  initialValues: Partial<EventRequestFormData>,
-): Pick<EventRequestFormData, 'eventType' | 'experienceTypeId'> {
-  const active = experienceTypes.filter((t) => t.is_active);
-  const initialId = initialValues.experienceTypeId?.trim();
-
-  if (initialId && active.some((t) => t.id === initialId)) {
-    const row = active.find((t) => t.id === initialId)!;
-    return { eventType: row.name, experienceTypeId: row.id };
-  }
-
-  if (initialValues.eventType && active.length > 0) {
-    const legacy = initialValues.eventType;
-    const slugish = legacy.replace(/_/g, '-');
-    const bySlug = active.find((t) => t.slug === slugish || t.slug === legacy);
-    if (bySlug) {
-      return { eventType: bySlug.name, experienceTypeId: bySlug.id };
-    }
-    const byName = active.find((t) => t.name === legacy);
-    if (byName) {
-      return { eventType: byName.name, experienceTypeId: byName.id };
-    }
-    const row = active.find((t) => t.is_featured) || active[0];
-    return { eventType: row.name, experienceTypeId: row.id };
-  }
-
-  if (active.length > 0) {
-    const row = active.find((t) => t.is_featured) || active[0];
-    return { eventType: row.name, experienceTypeId: row.id };
-  }
-
-  return {
-    eventType: initialValues.eventType ?? 'plated_dinner',
-    experienceTypeId: '',
-  };
+// null means the guest has not chosen. An unrecognized link is still a choice, not permission to default.
+function linkedExperienceId(types: StoreExperienceTypeDTO[], values: Partial<EventRequestFormData>): string | null {
+  const id = values.experienceTypeId?.trim();
+  if (id) return id;
+  const legacy = values.eventType?.trim();
+  if (!legacy) return null;
+  const slug = legacy.replace(/_/g, '-');
+  return types.find((t) => t.slug === slug || t.slug === legacy || t.name === legacy)?.id ?? '';
 }
 
-export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceTypes = [], initialValues = {} }) => {
+export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceTypes = [], initialValues = {}, submissionKey, configuredPricesOnly }) => {
   const [currentStep, setCurrentStep] = useState(1);
+  const [requestedId, setRequestedId] = useState(() => linkedExperienceId(experienceTypes, initialValues));
+  const requested = experienceTypes.find((t) => t.id === requestedId);
   const [attributionValue, setAttributionValue] = useState('');
   const attributionInputRef = useRef<HTMLInputElement>(null);
   const location = useLocation();
@@ -107,7 +85,8 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
       currentStep: 1,
       partySize: 4,
       ...initialValues,
-      ...mergeExperienceDefaults(experienceTypes, initialValues),
+      experienceTypeId: requested?.id ?? '',
+      eventType: requested?.name ?? '',
     },
     mode: 'onChange', // Validate on change for better UX
   });
@@ -115,7 +94,38 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
   useEffect(() => {
     if (actionData?.errors?.root?.message) form.setError('root', { message: actionData.errors.root.message });
   }, [actionData, form.setError]);
+  const offeredMenus = useMemo(
+    () => menus.filter((menu) => experienceTypes.some((t) => t.is_active && menuOffersExperience(menu, t.id))),
+    [menus, experienceTypes],
+  );
+  const menuId = form.watch('menuId');
+  const selectedMenu = offeredMenus.find((menu) => menu.id === menuId);
+  const offeredTypes = useMemo(
+    () => selectedMenu ? requestableExperiences(experienceTypes, [selectedMenu]) : [],
+    [selectedMenu, experienceTypes],
+  );
   const selectedExperience = form.watch('experienceTypeId');
+  const experience = offeredTypes.find((t) => t.id === selectedExperience);
+  const selectionOffered = !!experience;
+  const minGuests = configuredPricesOnly ? Math.max(2, experience?.min_party_size ?? 2) : 2;
+  const maxGuests = configuredPricesOnly ? Math.min(50, experience?.max_party_size ?? 50) : 50;
+  const partySize = form.watch('partySize');
+  const validSize = Number.isInteger(partySize) && partySize >= minGuests && partySize <= maxGuests;
+
+  const needsChoice = !!selectedMenu && requestedId !== null && !offeredTypes.some((t) => t.id === requestedId);
+
+  // Only implicit defaults may change with a menu. Keep guest intent separately so that switching
+  // back to a compatible menu restores the choice, but never submit or price an incompatible pair.
+  useEffect(() => {
+    if (!menuId || (requestedId === null && selectionOffered)) return;
+    const next = requestedId === null
+      ? offeredTypes.find((t) => t.is_featured) ?? offeredTypes[0]
+      : offeredTypes.find((t) => t.id === requestedId);
+    if (selectedExperience === (next?.id ?? '')) return;
+    form.setValue('experienceTypeId', next?.id ?? '', { shouldValidate: true });
+    form.setValue('eventType', next?.name ?? '', { shouldValidate: true });
+  }, [menuId, offeredTypes, requestedId, selectedExperience, selectionOffered, form.setValue]);
+
   form.watch('slotValidated');
   useEffect(() => {
     form.setValue('slotStart', '');
@@ -179,11 +189,10 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
         // Experience required, party size required
         return (
           !!values.eventType &&
-          !!values.experienceTypeId &&
+          selectionOffered &&
           !errors.eventType &&
           !!values.menuId &&
-          values.partySize >= 2 &&
-          values.partySize <= 50 &&
+          validSize &&
           !errors.partySize
         );
       case 2:
@@ -223,10 +232,9 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
     const step1 =
       !!v.menuId &&
       !!v.eventType &&
-      !!v.experienceTypeId &&
+      selectionOffered &&
       !e.eventType &&
-      v.partySize >= 2 &&
-      v.partySize <= 50 &&
+      validSize &&
       !e.partySize;
     const step2Date =
       !!v.requestedDate &&
@@ -290,18 +298,24 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
       case 1:
         return (
           <div className="space-y-6">
-            {!selectedExperience && (
+            {needsChoice ? (
+              <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-950">
+                {selectedMenu.name} doesn’t offer {requested?.name ?? 'the experience you requested'}. Choose another
+                experience below or select a different menu.
+              </p>
+            ) : !selectionOffered && (
               <p role="alert">
-                The experience catalog is unavailable or no experience is selected. Reload the page or contact the chef
-                before continuing.
+                {!experienceTypes.length
+                  ? 'The experience catalog is unavailable. Reload the page or contact the chef before continuing.'
+                  : 'Choose an available menu and experience. If none are listed, reload the page or contact the chef.'}
               </p>
             )}
             {(() => {
               const v = form.getValues();
               const e = form.formState.errors;
-              const isEventTypeComplete = !!v.eventType && !!v.experienceTypeId && !e.eventType;
-              const isPartySizeComplete = v.partySize >= 2 && v.partySize <= 50 && !e.partySize;
-              const isMenuSelected = !!v.menuId;
+              const isEventTypeComplete = !!v.eventType && selectionOffered && !e.eventType;
+              const isPartySizeComplete = validSize && !e.partySize;
+              const isMenuSelected = !!selectedMenu;
 
               return (
                 <>
@@ -309,22 +323,36 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
                     key: `step1-menu-${currentStep}`,
                     defaultOpen: true,
                     header: renderSectionHeader('Select a Menu', { complete: isMenuSelected }),
-                    children: <MenuSelector menus={menus} />,
+                    children: <MenuSelector menus={offeredMenus} preferredExperienceId={requestedId} />,
                   })}
 
                   {renderDisclosure({
-                    key: `step1-experience-${currentStep}`,
-                    defaultOpen: false,
+                    key: `step1-experience-${menuId}`,
+                    defaultOpen: needsChoice,
                     header: renderSectionHeader('Experience Type', { complete: isEventTypeComplete }),
-                    children: <EventTypeSelector experienceTypes={experienceTypes} />,
+                    children: offeredTypes.length ? (
+                      <EventTypeSelector experienceTypes={offeredTypes} onChoose={setRequestedId} />
+                    ) : (
+                      <p>Choose an available menu first.</p>
+                    ),
                   })}
 
                   {renderDisclosure({
                     key: `step1-guests-${currentStep}`,
-                    defaultOpen: false,
+                    defaultOpen: !validSize,
                     header: renderSectionHeader('Number of Guests', { complete: isPartySizeComplete }),
-                    children: <PartySizeSelector experienceTypes={experienceTypes} menus={menus} />,
+                    children: (
+                      <PartySizeSelector min={minGuests} max={maxGuests} experienceTypes={experienceTypes}
+                        menus={menus} configuredPricesOnly={configuredPricesOnly} />
+                    ),
                   })}
+                  {experience && !validSize && (
+                    <p role="alert" className="text-sm text-red-700">
+                      {minGuests > maxGuests
+                        ? 'No supported party size for this experience. Choose another experience.'
+                        : <>Choose between {minGuests} and {maxGuests} guests for this experience.</>}
+                    </p>
+                  )}
                 </>
               );
             })()}
@@ -386,6 +414,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
       case 4:
         return (
           <RequestSummary
+            configuredPricesOnly={configuredPricesOnly}
             menus={menus}
             experienceTypes={experienceTypes}
             onEditStep={(step: number, section?: string) => {
@@ -484,7 +513,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
           method="post"
           className="space-y-8"
           onSubmit={(e) => {
-            // Don't prevent default - let remix-hook-form handle it
+            if (!validSize) e.preventDefault();
           }}
         >
           <input type="hidden" name="currentStep" value={currentStep} />
@@ -505,6 +534,7 @@ export const EventRequestForm: FC<EventRequestFormProps> = ({ menus, experienceT
           <input type="hidden" name="specialRequirements" value={form.watch('specialRequirements') || ''} />
           <input type="hidden" name="notes" value={form.watch('notes') || ''} />
           <input ref={attributionInputRef} type="hidden" name="attribution" value={attributionValue} readOnly />
+          {submissionKey && <input type="hidden" name="submissionKey" value={submissionKey} readOnly />}
 
           <div className="bg-white rounded-lg shadow-md p-8">{renderStepContent()}</div>
 
