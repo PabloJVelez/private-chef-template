@@ -230,7 +230,7 @@ a browser confirmation is not evidence of payment.
 - **Ordinary routes.** `lib/ticket-sale-guards.ts` refuses changes to a ticket's cart, payment collection, order or stock through
   the standard store and Admin routes, and hooks repeat the checks inside the cart workflows.
 - **Before real sales:** capture timing, deposit, fee and refund rules; a refund for a paid checkout that has no order (today only in
-  Stripe itself); and a trial against Stripe's own test mode.
+  Stripe itself); and a browser trial with real Stripe Elements and Stripe-delivered sandbox events.
 
 ## Ticket receipts (isolated; off by default)
 
@@ -271,7 +271,10 @@ stored notification, and its work is one outbox event.
 
 `providers/stripe-connect` is a Medusa payment provider for Stripe Connect direct charges, with `lib/payments`. The app
 registers it and sets `projectConfig.chefPayments`; without that there is no provider. Only the isolated ticket
-checkout uses it. The API uses `fetch`; verification so far uses a synthetic Stripe, not a real sandbox.
+checkout uses it. The API uses `fetch`. Automated regression tests use an intercepted ledger. Separate Stripe
+sandbox API checks verified direct charges, authorization/capture, application fees, refunds and abandonment before
+3DS completion. The paired Worker's `apps/chef-api/STRIPE.md` records the scope, including the distinction between
+local signed replay and Stripe webhook delivery.
 
 Optional `projectConfig.chefConnect` enables Admin onboarding for an existing Standard account via OAuth or a new US
 Express account. The `stripe-connect-account` module adds `chef_stripe_registration` with an attempt, expiring OAuth
