@@ -1,3 +1,44 @@
+# Private Chef Template
+
+Use `main` for both runtimes. For new chefs, start with **Cloudflare Workers**. Existing Node deployments keep
+their entry points, database and configuration. Updating the template does not migrate a chef.
+
+## Choose a runtime
+
+- **Cloudflare:** keep a sibling [cf-medusa](https://github.com/PabloJVelez/cf-medusa) checkout.
+  The template provides [the chef plugin](packages/chef-core/README.md) and the shared storefront.
+  CF-Medusa builds the API/Admin Worker. Each chef has a separate store and storefront binding.
+  The storefront's Worker build writes to `apps/storefront/build-workers`, not the Node build directory.
+- **Existing Node/Coolify installs:** keep using `apps/medusa` and the Node build of `apps/storefront`.
+  They use the existing Dockerfiles and configured Medusa URL. Do not install the Worker plugin into this server.
+  The server starter instructions below apply only to this path.
+
+## Local checks
+
+From sibling checkouts of both repositories on `main`, start in this repository:
+
+```sh
+# Server workspaces, shared storefront tests and the Worker build with a full install
+node .yarn/releases/yarn-4.5.0.cjs install --immutable
+node .yarn/releases/yarn-4.5.0.cjs workspace medusa typecheck
+node .yarn/releases/yarn-4.5.0.cjs workspace storefront typecheck
+node .yarn/releases/yarn-4.5.0.cjs workspace storefront test:unit
+node .yarn/releases/yarn-4.5.0.cjs workspace medusa build
+node .yarn/releases/yarn-4.5.0.cjs workspace storefront build
+node apps/storefront/workers/build.mjs
+
+# Cloudflare integration, including the focused template install and isolated chef fixtures
+cd ../cf-medusa
+apps/chef-api/scripts/pilot.sh
+```
+
+The integration script focuses the template's Yarn workspaces. Repeat the full install before returning to Node
+development. "Two-chef" names the isolation test, not a separate release branch or a limit on chefs.
+For a release, record both tested commit IDs and build from that pair. See the
+[chef API guide](https://github.com/PabloJVelez/cf-medusa/tree/main/apps/chef-api) for configuration and local checks.
+
+## Server starter reference
+
 <h1 align="center">
   <a href="https://barrio.lambdacurry.dev"><img src="https://barrio.lambdacurry.dev/favicon.svg" alt="Medusa 2 Starter with Remix Storefront" width="80" height="80"></a>
   <br>

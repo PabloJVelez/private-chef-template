@@ -3,7 +3,7 @@ import { Button } from '@app/components/common/buttons/Button';
 import { CheckCircleIcon, ClockIcon, EnvelopeIcon, PhoneIcon } from '@heroicons/react/24/outline';
 import type { LoaderFunctionArgs, MetaFunction, ActionFunctionArgs } from 'react-router';
 import { useLoaderData, useSearchParams, Link, redirect } from 'react-router';
-import { getChefConfig } from '@libs/config/chef/chef-config';
+import { useChefConfig } from '@app/hooks/useChefConfig';
 
 export const meta: MetaFunction = () => {
   return [
@@ -11,13 +11,13 @@ export const meta: MetaFunction = () => {
     {
       name: 'description',
       content:
-        'Your culinary experience request has been submitted successfully. Your request will be reviewed and responded to within 24 hours.',
+        'Your culinary experience request has been submitted successfully. Your request will be reviewed.',
     },
     { property: 'og:title', content: 'Request Submitted Successfully - Private Chef' },
     {
       property: 'og:description',
       content:
-        'Your culinary experience request has been submitted successfully. Your request will be reviewed and responded to within 24 hours.',
+        'Your culinary experience request has been submitted successfully. Your request will be reviewed.',
     },
     { property: 'og:type', content: 'website' },
     { name: 'robots', content: 'noindex' }, // Don't index success pages
@@ -28,7 +28,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const url = new URL(request.url);
   const searchParams = new URLSearchParams(url.search);
   const eventId = searchParams.get('eventId') || '';
-  const { contact } = getChefConfig();
 
   if (!eventId) {
     throw redirect('/');
@@ -36,9 +35,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   return {
     eventId: searchParams.get('eventId') || 'unknown',
-    supportEmail: contact.email,
-    supportPhone: contact.phone,
-    responseTime: contact.responseTime,
   };
 };
 
@@ -52,7 +48,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 };
 
 export default function RequestSuccessPage() {
-  const { eventId, supportEmail, supportPhone, responseTime } = useLoaderData<typeof loader>();
+  const { eventId } = useLoaderData<typeof loader>();
+  const { email: supportEmail, phone: supportPhone, responseTime } = useChefConfig().contact;
 
   return (
     <Container className="py-12 lg:py-16 max-w-4xl">

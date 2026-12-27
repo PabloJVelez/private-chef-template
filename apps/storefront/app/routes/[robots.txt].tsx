@@ -9,6 +9,7 @@ Disallow: /orders
 Disallow: /orders/
 Disallow: /checkout
 Disallow: /checkout/
+Disallow: /tickets/
 Disallow: /preview/
 Disallow: /api/
 Disallow: /_auth/

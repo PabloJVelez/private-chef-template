@@ -1,4 +1,4 @@
-import { baseMedusaConfig } from '../client.server';
+import { isMedusaTransportError, medusaFetch } from '../medusa-transport.server';
 import type { MarketingAttributionPayload } from '@libs/util/attribution';
 
 export interface StoreChefEventDTO {
@@ -56,6 +56,20 @@ export interface StoreCreateChefEventDTO {
   notes?: string;
   specialRequirements?: string;
   attribution?: MarketingAttributionPayload;
+  /** One request per key: the API answers a copy of a submission with the request the first copy created */
+  submission_key?: string;
+}
+
+/** The menu or experience is no longer offered. */
+export class ChefEventSelectionError extends Error {}
+
+/** The submission key was already used for a different request (the API's 409). */
+export class ChefEventSubmissionConflictError extends Error {
+  override name = 'ChefEventSubmissionConflictError';
+  /** The request was received and the chef changed it since: another submission would duplicate it. */
+  constructor(message: string, readonly updatedSince = false) {
+    super(message);
+  }
 }
 
 export interface StoreChefEventResponse {
@@ -87,16 +101,14 @@ export const calculateEventPrice = (eventType: string, partySize: number): numbe
 };
 
 // Create a chef event request
-export const createChefEventRequest = async (data: StoreCreateChefEventDTO): Promise<StoreChefEventResponse> => {
+export const createChefEventRequest = async (
+  context: unknown,
+  data: StoreCreateChefEventDTO,
+): Promise<StoreChefEventResponse> => {
   try {
-    const requestUrl = `${baseMedusaConfig.baseUrl}/store/chef-events`;
-
-    const response = await fetch(requestUrl, {
+    const response = await medusaFetch(context, `/store/chef-events`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-publishable-api-key': baseMedusaConfig.publishableKey || '',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
 
@@ -112,16 +124,30 @@ export const createChefEventRequest = async (data: StoreCreateChefEventDTO): Pro
         throw error;
       }
 
+      if (response.status === 400 &&
+          (responseData.code === 'menu_option_unavailable' || responseData.code === 'party_size_unavailable')) {
+        throw new ChefEventSelectionError(responseData.message);
+      }
+      // The time was taken (usually by a request the chef accepted) after the guest chose it
+      if (response.status === 400 && responseData.code === 'time_unavailable') {
+        throw new ChefEventSelectionError('That time is no longer available. Return to Schedule, choose an available time and try again.');
+      }
+      if (response.status === 409) {
+        throw new ChefEventSubmissionConflictError(responseData.message || 'Submission conflict', responseData.code === 'request_updated_since');
+      }
+
       // Handle other errors
       throw new Error(responseData.message || `HTTP ${response.status}: ${response.statusText}`);
     }
 
     return responseData;
   } catch (error) {
-    // Re-throw ChefEventError as-is
+    // Re-throw ChefEventError and storefront configuration errors as-is
     if (error && typeof error === 'object' && 'errors' in error) {
       throw error;
     }
+    if (isMedusaTransportError(error)) throw error;
+    if (error instanceof ChefEventSelectionError || error instanceof ChefEventSubmissionConflictError) throw error;
 
     // Wrap other errors
     throw new Error(

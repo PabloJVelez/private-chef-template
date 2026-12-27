@@ -11,9 +11,11 @@ import { useScrollArrows } from '@app/hooks/useScrollArrows';
 import { MenuGridSkeleton } from '@app/components/menu/MenuGridSkeleton';
 import { Modal } from '@app/components/common/modals/Modal';
 import { isCustomMenuTemplate } from './menu-template';
+import { menuOffersExperience } from '@libs/util/menu-pricing';
 
 export interface MenuSelectorProps {
   menus: StoreMenuDTO[];
+  preferredExperienceId: string | null;
 }
 
 function sortMenusWithCustomFirst(menus: StoreMenuDTO[]): StoreMenuDTO[] {
@@ -36,7 +38,6 @@ interface MenuCardProps {
 const MenuCard: FC<MenuCardProps> = ({ menu, isSelected, onSelect, onPreview }) => {
   const isCustom = isCustomMenuTemplate(menu);
   const courseCount = menu.courses?.length || 0;
-  const estimatedTime = isCustom ? 'Flexible' : '3-4 hours';
   const courseNames = (menu.courses || [])
     .map((c) => c.name)
     .filter((n): n is string => !!n && n.length > 0)
@@ -87,7 +88,7 @@ const MenuCard: FC<MenuCardProps> = ({ menu, isSelected, onSelect, onPreview }) 
             <p className="text-sm text-primary-600 mt-1">
               {isCustom
                 ? 'Designed around your gathering'
-                : `${courseCount} courses • ${estimatedTime}`}
+                : `${courseCount} course${courseCount === 1 ? '' : 's'}`}
             </p>
           </div>
 
@@ -142,19 +143,21 @@ const MenuCard: FC<MenuCardProps> = ({ menu, isSelected, onSelect, onPreview }) 
   );
 };
 
-export const MenuSelector: FC<MenuSelectorProps> = ({ menus }) => {
+export const MenuSelector: FC<MenuSelectorProps> = ({ menus, preferredExperienceId }) => {
   const { watch, setValue } = useFormContext<EventRequestFormData>();
   const selectedMenuId = watch('menuId');
   const [preview, setPreview] = useState<StoreMenuDTO | null>(null);
 
   const displayMenus = useMemo(() => sortMenusWithCustomFirst(menus ?? []), [menus]);
 
-  // Default selection: Custom first when seeded, else first menu
+  // An experience-only link should start on a compatible menu, without changing an explicit menu.
   useEffect(() => {
-    if (!selectedMenuId && displayMenus.length) {
-      setValue('menuId', displayMenus[0].id, { shouldValidate: true });
-    }
-  }, [displayMenus, selectedMenuId, setValue]);
+    if (selectedMenuId || !displayMenus.length) return;
+    const preferred = preferredExperienceId
+      ? displayMenus.find((menu) => menuOffersExperience(menu, preferredExperienceId))
+      : undefined;
+    setValue('menuId', (preferred ?? displayMenus[0]).id, { shouldValidate: true });
+  }, [displayMenus, preferredExperienceId, selectedMenuId, setValue]);
 
   const { scrollableDivRef, ...scrollArrowProps } = useScrollArrows({
     buffer: 100,
@@ -212,7 +215,7 @@ export const MenuSelector: FC<MenuSelectorProps> = ({ menus }) => {
           <div className="max-w-2xl">
             <h3 className="mb-2 text-2xl font-bold text-primary-900">{preview.name}</h3>
             <p className="mb-4 text-sm text-primary-600">
-              {preview.courses?.length || 0} courses • 3-4 hours
+              {preview.courses?.length || 0} course{preview.courses?.length === 1 ? '' : 's'}
             </p>
 
             <div className="mb-6 grid grid-cols-1 gap-4">

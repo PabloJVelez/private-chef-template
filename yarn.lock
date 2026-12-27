@@ -8507,6 +8507,58 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@pabs/chef-core@workspace:packages/chef-core":
+  version: 0.0.0-use.local
+  resolution: "@pabs/chef-core@workspace:packages/chef-core"
+  dependencies:
+    "@fullcalendar/core": "npm:6.1.22"
+    "@fullcalendar/daygrid": "npm:6.1.22"
+    "@fullcalendar/list": "npm:6.1.22"
+    "@fullcalendar/react": "npm:6.1.22"
+    "@fullcalendar/timegrid": "npm:6.1.22"
+    "@hookform/resolvers": "npm:6.0.0"
+    "@medusajs/admin-sdk": "npm:2.22.6"
+    "@medusajs/admin-shared": "npm:2.22.6"
+    "@medusajs/cli": "npm:2.22.6"
+    "@medusajs/framework": "npm:2.22.6"
+    "@medusajs/icons": "npm:2.22.6"
+    "@medusajs/js-sdk": "npm:2.22.6"
+    "@medusajs/medusa": "npm:2.22.6"
+    "@medusajs/test-utils": "npm:2.22.6"
+    "@medusajs/ui": "npm:4.2.13"
+    "@react-email/body": "npm:0.0.11"
+    "@react-email/button": "npm:0.2.0"
+    "@react-email/column": "npm:0.0.13"
+    "@react-email/container": "npm:0.0.15"
+    "@react-email/head": "npm:0.0.12"
+    "@react-email/html": "npm:0.0.11"
+    "@react-email/link": "npm:0.0.12"
+    "@react-email/preview": "npm:0.0.13"
+    "@react-email/row": "npm:0.0.12"
+    "@react-email/section": "npm:0.0.16"
+    "@react-email/text": "npm:0.1.5"
+    "@swc/core": "npm:1.15.43"
+    "@tanstack/react-query": "npm:5.64.2"
+    "@tanstack/react-table": "npm:8.20.5"
+    "@types/luxon": "npm:^3.6.2"
+    "@types/node": "npm:^24.0.0"
+    "@types/react": "npm:^18.3.2"
+    "@types/react-dom": "npm:^18.2.14"
+    "@unlockable/vite-plugin-unlock": "npm:^0.1.6"
+    luxon: "npm:^3.7.2"
+    react: "npm:18.3.1"
+    react-dom: "npm:18.3.1"
+    react-hook-form: "npm:7.83.0"
+    react-i18next: "npm:13.5.0"
+    react-router-dom: "npm:7.18.2"
+    typescript: "npm:^5.7.3"
+    vite: "npm:^7.3.0"
+  peerDependencies:
+    "@medusajs/framework": ^2.22.6
+    "@medusajs/medusa": ^2.22.6
+  languageName: unknown
+  linkType: soft
+
 "@pkgjs/parseargs@npm:^0.11.0":
   version: 0.11.0
   resolution: "@pkgjs/parseargs@npm:0.11.0"
@@ -31116,6 +31168,7 @@ __metadata:
     concurrently: "npm:^7.2.1"
     dotenv: "npm:^16.4.5"
     dotenv-cli: "npm:^7.4.2"
+    esbuild: "npm:^0.25.0"
     eslint: "npm:8.15.0"
     eslint-config-prettier: "npm:^8.6.0"
     eslint-plugin-import: "npm:2.26.0"

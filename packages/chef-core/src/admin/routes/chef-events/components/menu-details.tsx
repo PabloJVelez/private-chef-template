@@ -1,0 +1,91 @@
+import { Button, Container } from '@medusajs/ui';
+import { Link } from 'react-router-dom';
+import { useAdminRetrieveMenu } from '../../../hooks/menus';
+
+interface MenuDetailsProps {
+  templateProductId?: string;
+  eventMenuId?: string | null;
+}
+
+export const MenuDetails = ({
+  templateProductId,
+  eventMenuId,
+}: MenuDetailsProps) => {
+  const selectedMenuId = eventMenuId || templateProductId || '';
+
+  const { data: selectedMenu, isLoading } = useAdminRetrieveMenu(selectedMenuId, {
+    enabled: !!selectedMenuId,
+  });
+  const { data: initialMenu } = useAdminRetrieveMenu(templateProductId || '', {
+    enabled: !!templateProductId,
+  });
+
+  if (!selectedMenuId) {
+    return (
+      <Container className="border rounded-lg p-4">
+        <h3 className="text-lg font-semibold mb-4">Selected Menu</h3>
+        <p className="text-gray-500">No menu selected for this event</p>
+      </Container>
+    );
+  }
+
+  if (isLoading) {
+    return (
+      <Container className="border rounded-lg p-4">
+        <h3 className="text-lg font-semibold mb-4">Selected Menu</h3>
+        <p>Loading menu details...</p>
+      </Container>
+    );
+  }
+
+  if (!selectedMenu) {
+    return (
+      <Container className="border rounded-lg p-4">
+        <h3 className="text-lg font-semibold mb-4">Selected Menu</h3>
+        <p className="text-red-500">Selected menu not found</p>
+      </Container>
+    );
+  }
+
+  return (
+    <Container className="border rounded-lg p-4">
+      <div className="flex items-center justify-between mb-4">
+        <h3 className="text-lg font-semibold">Selected Menu</h3>
+        <div className="flex items-center gap-2">
+          <Button asChild variant="secondary" size="small">
+            <Link to={`/menus/${selectedMenu.id}`}>View Menu</Link>
+          </Button>
+        </div>
+      </div>
+
+      <div className="space-y-4">
+        <div>
+          <h4 className="font-medium">{selectedMenu.name}</h4>
+          {(selectedMenu as any).description && (
+            <p className="text-sm text-gray-600 mt-1">{(selectedMenu as any).description}</p>
+          )}
+        </div>
+
+        {(selectedMenu as any).courses && (selectedMenu as any).courses.length > 0 && (
+          <div>
+            <h5 className="font-medium text-sm">Courses ({(selectedMenu as any).courses.length})</h5>
+            <ul className="mt-1 text-sm text-gray-600">
+              {(selectedMenu as any).courses.slice(0, 3).map((course: any) => (
+                <li key={course.id} className="truncate">
+                  • {course.name}
+                </li>
+              ))}
+              {(selectedMenu as any).courses.length > 3 && (
+                <li className="text-gray-400">... and {(selectedMenu as any).courses.length - 3} more</li>
+              )}
+            </ul>
+          </div>
+        )}
+        {eventMenuId && templateProductId && initialMenu && initialMenu.id !== selectedMenu.id ? (
+          <p className="text-sm text-gray-600">Initially selected menu: {initialMenu.name}</p>
+        ) : null}
+        {eventMenuId ? <p className="text-sm text-gray-600">Event menu: {selectedMenu.name}</p> : null}
+      </div>
+    </Container>
+  );
+};
